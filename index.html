@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
+<title>OZAKI Face Studio | 尾崎矯正歯科クリニック</title>
+<meta name="theme-color" content="#173e40">
+<meta name="ozaki-app" content="facial-simulator">
+<meta name="ozaki-release" content="2026-10-29.1">
+<!-- GitHub Pages（リンクを知っていれば開ける公開の場所）に置くため、検索に出さない。患者データは配信物に含まれない -->
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Face Studio">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- ===================== ホーム（写真の取り込み） ===================== -->
+<div id="home">
+  <header class="app-header">
+    <div class="header-inner">
+      <div>
+        <p class="eyebrow">OZAKI / CLINICAL DESIGN</p><h1>Face Studio<span class="brand-dot">.</span></h1>
+        <p class="clinic-name">尾崎矯正歯科クリニック</p>
+      </div>
+      <button id="btn-settings-home" class="btn btn-ghost" type="button">データ設定</button>
+    </div>
+  </header>
+
+  <main class="home-main">
+    <section class="card quick-start">
+      <div><h2>迷ったら、ここから</h2><p class="hint">写真 → 調整 → 患者説明 → 保存。おすすめの手順で案内します。</p></div>
+      <button id="btn-guide-home" class="btn btn-primary" type="button">かんたん案内</button>
+    </section>
+    <section class="card" id="step-photo">
+      <h2>① 正面の写真を1枚撮る</h2>
+      <p class="capture-start-hint"><strong>まずは正面1枚で3Dを作ります。</strong><br>そのあと画面上部の「写真を追加」から、左右の横顔・下からの写真を1枚ずつ追加できます（任意）。</p>
+      <p class="hint">正面・軽く歯を咬んだ状態・無表情で、生え際の上・両耳の外側・鎖骨の下まで入れて撮影してください。明るい場所で、髪が顔の輪郭にかからないようにすると精度が上がります。写真に写った周囲も3Dに表示しますが、耳・顎下・首の奥行きは概形です。「写真を追加」で横顔の輪郭補正や深度スキャンの読み込みができます。</p>
+      <div class="btn-row">
+        <button id="btn-camera" class="btn btn-primary" type="button">カメラで撮影</button>
+        <button id="btn-file" class="btn" type="button">写真を選択</button>
+        <input type="file" id="file-input" accept="image/*" hidden>
+        <button id="btn-video" class="btn" type="button" hidden>動画から自動で選ぶ（正面＋左右の横顔）</button>
+        <input type="file" id="video-input" accept="video/*" hidden>
+        <button id="btn-import-case" class="btn btn-ghost" type="button">保存ファイルから再開</button>
+        <input type="file" id="case-import-input" accept=".json,application/json" hidden>
+      </div>
+      <p id="video-hint" class="hint" hidden>動画から自動で選ぶ：スマホのカメラで「正面で2秒ほど止まる → ゆっくり片側へ横を向いて少し止まる → 反対側も同じように」動画（40秒まで）を撮って選ぶと、カメラの自動撮影と同じように正面・左右の横顔を選び、3Dを作って奥行きを補正します（動画は端末内だけで処理）。</p>
+      <div id="camera-area" hidden>
+        <video id="camera-video" autoplay playsinline muted></video>
+        <div id="auto-capture-panel" class="auto-capture" hidden>
+          <p id="auto-capture-guide" class="auto-capture-guide" role="status" aria-live="polite"></p>
+          <div id="auto-capture-chips" class="auto-capture-chips" aria-label="方向ごとの撮影枚数"></div>
+          <progress id="auto-capture-progress" max="9" value="0" aria-label="必要な写真（正面・左右の横顔 各3枚）の集まり具合"></progress>
+          <p id="auto-capture-time" class="hint"></p>
+        </div>
+        <div class="btn-row">
+          <button id="btn-shutter" class="btn btn-primary" type="button">シャッター</button>
+          <button id="btn-auto-capture" class="btn btn-primary" type="button">自動撮影（正面＋左右の横顔）</button>
+          <button id="btn-switch-cam" class="btn" type="button">前後カメラ切替</button>
+          <button id="btn-cancel-cam" class="btn btn-ghost" type="button">キャンセル</button>
+        </div>
+        <p class="hint">自動撮影：正面で止まる → ゆっくり横を向く（左右どちらからでも）→ 反対側へ。写真がそろうと自動で終わり、正面の写真で3Dを作ってから、横顔で鼻や顔の奥行きを補正します（最長40秒・写真は端末内だけで処理）。</p>
+      </div>
+      <div id="photo-preview-wrap" hidden>
+        <canvas id="photo-canvas"></canvas>
+      </div>
+      <p id="detect-status" class="status" hidden></p>
+      <button id="btn-extra-photos-home" class="btn btn-block" type="button" hidden>② 横顔・下からの写真を追加（任意）</button>
+      <button id="btn-open-ws" class="btn btn-primary btn-block" type="button" hidden>シミュレーション画面を開く</button>
+    </section>
+
+    <section class="card" id="cases-card" hidden>
+      <h2>症例台帳</h2>
+      <p class="hint">この端末のブラウザ内にだけ保存されています。</p>
+      <div id="case-list" class="case-list"></div>
+    </section>
+
+    <section class="card how" id="install-guide">
+      <h2>ホーム画面からアプリとして使う</h2>
+      <p id="offline-status" class="hint" role="status">ホーム画面からの初回起動は、インターネットに接続して行ってください。ログイン画面が出た場合は、院長のアカウントでログインしてください。</p>
+      <p class="hint">iPhone・iPadはSafariでこの画面を開き、共有 →「ホーム画面に追加」→「追加」。表示される場合は「Webアプリとして開く」をオンにしてください。</p>
+      <p class="hint">PCはこのリンクをブラウザで開くか、Chrome・Edgeのメニューからアプリとしてインストールできます。写真や保存した症例は端末ごとに保存され、自動では同期されません。</p>
+    </section>
+
+    <section class="card how">
+      <h2>使い方</h2>
+      <ol>
+        <li>写真を取り込むと、顔の3Dモデルが作られシミュレーション画面が開きます。</li>
+        <li>画面上部の「治療」から抜歯・Le Fort I・SSRO などを選ぶと、標準的な移動量が入ります。</li>
+        <li>下のつまみ（上唇・下唇・上顎・下顎・オトガイなど）で、位置・角度・大きさを自由に調整します。顔の上の小さな輪のつまみを指でドラッグしても動かせます。</li>
+        <li>「側面」ボタンで横顔を確認できます。オレンジの線が治療前の輪郭です。</li>
+        <li>操作パネル上端の横棒をタップすると、パネルが小さくなり顔を大きく表示できます。</li>
+        <li>「側貌合わせ」タブで横顔の写真を重ね、鼻根・鼻先・オトガイの3点をタップすると、3Dモデルの奥行きが実際の横顔に合わせて補正されます。</li>
+        <li>「写真」表示の「左右比較」で、仕切り線を動かして治療前後を見比べられます。</li>
+      </ol>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <p>
+      本アプリは治療方針の説明を補助するための<strong>参考シミュレーション</strong>です。
+      実際の治療結果を保証するものではなく、個人差により結果は異なります。
+      画像はすべて端末内で処理され、外部サーバーには送信されません。
+    </p>
+  </footer>
+</div>
+
+<!-- ===================== シミュレーション画面 ===================== -->
+<div id="workspace" hidden>
+  <div class="ws-top">
+    <button id="ws-back" class="icon-btn" type="button" aria-label="写真の画面へ戻る">‹</button>
+    <label class="preset-wrap">
+      <span class="visually-hidden">治療</span>
+      <select id="preset-select" aria-label="治療プリセット"></select>
+    </label>
+    <div class="seg" role="group" aria-label="治療前後の切り替え">
+      <button id="btn-before" type="button">治療前</button>
+      <button id="btn-after" type="button" class="is-active">治療後</button>
+    </div>
+    <button id="btn-undo" class="icon-btn" type="button" aria-label="一つ前の調整に戻す" disabled>↶</button>
+    <button id="ws-menu-btn" class="icon-btn" type="button" aria-label="メニュー" aria-haspopup="true">⋯</button>
+    <div id="ws-menu" class="menu" hidden>
+      <button type="button" data-menu="redo" disabled>やり直す</button>
+      <button type="button" data-menu="guide">かんたん案内・動作の確認</button>
+      <button type="button" data-menu="explanation">患者説明・メモ付き画像</button>
+      <button type="button" data-menu="compare">比較画像を作成・保存</button>
+      <button type="button" data-menu="save">この症例を保存（端末内）</button>
+      <button type="button" data-menu="analysis">軟組織分析・術前後比較・印刷</button>
+      <button type="button" data-menu="data-export">写真・3D・症例データを保存</button>
+      <button type="button" data-menu="profile">横顔の写真を重ねる</button>
+      <button type="button" data-menu="reset">すべての調整をリセット</button>
+      <button type="button" data-menu="settings">データ設定（反応比率）</button>
+      <button type="button" data-menu="photo">写真を撮り直す</button>
+    </div>
+  </div>
+
+  <div class="ws-stage" id="stage">
+    <div id="viewer3d" class="viewer3d"></div>
+    <canvas id="stage2d" class="stage2d" hidden></canvas>
+    <div id="handles" class="handles"></div>
+    <div id="align-layer" class="align-layer" hidden></div>
+    <div id="align-bar" class="align-bar" hidden>
+      <span id="align-text"></span>
+      <button type="button" id="align-cancel" class="chip">中止</button>
+    </div>
+    <p id="stage-note" class="stage-note" role="status" hidden></p>
+    <div class="readout" id="readout"></div>
+    <!-- 顔の右側に重ねる常設ボタン。高さを取らないので顔を大きく表示できる -->
+    <div class="stage-side" role="group" aria-label="すぐ使う操作">
+      <button type="button" id="btn-reset-all" class="side-btn" aria-label="調整をすべて初期値に戻して元の顔を表示"><span class="side-icon">↺</span><span class="side-label">元の顔</span></button>
+      <button type="button" id="btn-ghost" class="side-btn is-on" aria-pressed="true" aria-label="治療前の輪郭線を表示"><span class="side-icon">━</span><span class="side-label">治療前の線</span></button>
+      <button type="button" id="btn-analysis" class="side-btn" aria-label="術前・術後の分析表を開く"><span class="side-icon">▦</span><span class="side-label">分析表</span></button>
+      <button type="button" id="btn-explanation" class="side-btn" aria-label="患者説明用の比較画像を開く"><span class="side-icon">◫</span><span class="side-label">患者説明</span></button>
+      <button type="button" id="btn-data-export" class="side-btn" aria-label="写真・3D・症例データを保存"><span class="side-icon">↓</span><span class="side-label">データ出力</span></button>
+    </div>
+    <div class="stage-tools">
+      <div class="seg seg-sm" role="group" aria-label="表示方向">
+        <button type="button" data-view="front" class="is-active">正面</button>
+        <button type="button" data-view="oblique-r">斜め</button>
+        <button type="button" data-view="profile-r" aria-label="側面（右向き）">側面</button>
+        <button type="button" data-view="profile-l" aria-label="側面（左向き）">逆側</button>
+        <button type="button" data-view="top">上から</button>
+        <button type="button" data-view="bottom">下から</button>
+      </div>
+      <div class="seg seg-sm" role="group" aria-label="拡大範囲">
+        <button type="button" data-focus="face" class="is-active">全体</button>
+        <button type="button" data-focus="mouth">口元</button>
+      </div>
+      <div class="seg seg-sm" role="group" aria-label="表示方式">
+        <button type="button" data-mode="3d" class="is-active">3D</button>
+        <button type="button" data-mode="2d">写真</button>
+      </div>
+      <button type="button" id="btn-wipe" class="chip" aria-pressed="false" hidden>左右比較</button>
+      <button type="button" id="btn-scan-overlay" class="chip" aria-pressed="false" hidden>実測スキャン</button>
+    </div>
+  </div>
+
+  <!-- 操作パネル。高さは選んだ領域のつまみ数に合わせ、iPhone 15 Pro でもスクロールせずに全項目が見える -->
+  <div class="ws-dock">
+    <button type="button" id="dock-grab" class="dock-grab" aria-label="操作パネルを小さくして顔を大きく表示"><span></span></button>
+    <div class="dock-tabs" id="dock-tabs" role="tablist"></div>
+    <div class="dock-body" id="dock-body"></div>
+    <div class="dock-util">
+      <label title="調整で増える口の開きを抑える表示補助。実際の閉鎖能力を予測するものではありません。"><input type="checkbox" id="lip-closure" checked> 口唇閉鎖を保つ</label>
+      <button id="btn-handles" type="button" aria-pressed="true">つまみを隠す</button>
+      <button id="dock-group-reset" type="button">この領域を元に戻す</button>
+    </div>
+    <nav class="studio-nav" aria-label="主な機能">
+      <button id="nav-capture" type="button">写真を追加</button><button id="nav-analysis" type="button">分析・比較図</button><button id="nav-clinical" type="button">サマリー</button><button id="nav-save" type="button">症例保存</button><button id="nav-cases" type="button">症例台帳</button>
+    </nav>
+  </div>
+</div>
+
+<input type="file" id="profile-input" accept="image/*" hidden>
+
+<!-- 軟組織分析。症例の値・参考集団・計測条件を同じ表に残す -->
+<dialog id="analysis-dialog" class="sheet analysis-sheet">
+  <div class="sheet-head"><h2>軟組織分析・術前後比較</h2><button type="button" class="icon-btn" data-close aria-label="閉じる">×</button></div>
+  <p class="analysis-notice">単一写真からの参考推定です。実測3D・セファロとは異なり、手術計画や診断の確定には使えません。術後欄はシミュレーションです。</p>
+  <div class="analysis-controls">
+    <label class="field"><span>分析法</span><select id="analysis-method"></select></label>
+    <label class="field"><span>比較する参考集団・平均値</span><select id="analysis-reference"></select></label>
+    <label class="field"><span>分析するシミュレーション</span><select id="analysis-field"><option value="display">表示中の形状（口唇補助を反映）</option><option value="model">口唇補助前の変形モデル</option></select></label>
+    <label class="field"><span>患者ID・メモ（任意）</span><input id="analysis-label" maxlength="60" placeholder="例: OZ-123 案A" autocomplete="off"></label>
+  </div>
+  <details class="analysis-settings"><summary>計測条件・スケール・分析法の範囲を確認</summary>
+    <p class="hint">未入力時は瞳孔間距離63mmの仮定などから換算します。正面・自然頭位・口唇安静時の写真を使用してください。瞳孔間距離を入力しても、奥行きの推定誤差は残ります。</p>
+    <div class="calibration-row"><label class="field"><span>実測した瞳孔間距離（mm・任意）</span><input id="analysis-ipd" type="number" min="20" max="100" step="0.1" inputmode="decimal" placeholder="未入力＝推定"></label><button id="apply-analysis-ipd" type="button" class="btn">スケールを反映</button></div>
+    <p id="analysis-calibration-status" class="hint" role="status"></p>
+    <p id="analysis-method-note" class="hint"></p>
+    <p id="analysis-condition" class="analysis-condition"></p>
+  </details>
+  <section id="analysis-visuals" class="analysis-visuals" aria-label="標準値と図による比較">
+    <div class="chart-buttons" role="group" aria-label="比較の表示を選ぶ">
+      <button type="button" data-analysis-view="standard" aria-pressed="true" aria-controls="analysis-standard">標準値一覧</button>
+      <button type="button" data-analysis-view="polygon" aria-pressed="false" aria-controls="analysis-polygon">ポリゴン表</button>
+      <button type="button" data-analysis-view="profile" aria-pressed="false" aria-controls="analysis-profile">プロフィログラム</button>
+    </div>
+    <p id="analysis-chart-summary" class="hint" role="status"></p>
+    <div id="analysis-standard">
+      <label class="chart-missing-toggle"><input id="analysis-standard-missing" type="checkbox"> 標準値が未収録の項目も表示</label>
+      <p class="hint">携帯では表を横にスワイプすると、術前後の値まで見られます。</p>
+      <div id="analysis-standard-table"></div>
+    </div>
+    <div id="analysis-polygon" class="chart-plot" hidden></div>
+    <div id="analysis-profile" class="chart-plot" hidden></div>
+    <p id="analysis-chart-note" class="hint"></p>
+    <div id="analysis-chart-save" class="btn-row" hidden>
+      <button id="analysis-chart-png" type="button" class="btn btn-primary">図を画像保存（PNG）</button>
+      <button id="analysis-chart-svg" type="button" class="btn">図をSVG保存</button>
+    </div>
+    <p class="hint">「印刷・PDF」「レポート保存」には、一覧・ポリゴン表・プロフィログラムをまとめて含めます。</p>
+  </section>
+  <div class="analysis-actions btn-row">
+    <button id="analysis-csv" type="button" class="btn btn-primary">表をCSV保存</button>
+    <button id="analysis-json" type="button" class="btn">分析をJSON保存</button>
+    <button id="analysis-print" type="button" class="btn">印刷・PDF</button>
+    <button id="analysis-html" type="button" class="btn">レポート保存</button>
+  </div>
+  <p id="analysis-status" class="hint" role="status"></p>
+  <div id="analysis-report"></div>
+  <details class="analysis-sources"><summary>分析法の範囲・定義・文献</summary><div id="analysis-source-list"></div></details>
+</dialog>
+
+<dialog id="data-export-dialog" class="sheet">
+  <div class="sheet-head"><h2>写真・3D・症例データの保存</h2><button type="button" class="icon-btn" data-close aria-label="閉じる">×</button></div>
+  <p class="hint">すべて端末内で作成します。保存したファイルには顔写真や座標を含みます。3Dは写真から推定した顔の表面で、頭部全周や骨の実測スキャンではありません。</p>
+  <div class="analysis-controls">
+    <label class="field"><span>保存する形状・画像</span><select id="data-export-stage"><option value="after">シミュレーション後</option><option value="before">術前（元の形状）</option></select></label>
+    <label class="field"><span>3Dに含める範囲</span><select id="data-export-context"><option value="face">顔の検出範囲</option><option value="context">額・耳周り・喉元も含める</option></select></label>
+  </div>
+  <p class="hint">GLBは写真付きの3D、PLYは形状のみです。シミュレーション後は画面の口唇閉鎖補助の設定を反映します。寸法は入力したスケールに依存し、周辺部の奥行きは表示用の概形です。</p>
+  <div class="export-grid">
+    <button data-export-format="glb" class="btn btn-primary" type="button">3D＋写真（GLB）</button>
+    <button data-export-format="ply" class="btn" type="button">3D形状（PLY）</button>
+    <button data-export-format="landmarks" class="btn" type="button">術前後の座標（CSV）</button>
+    <button data-export-format="image" class="btn" type="button">選択した正面画像（PNG）</button>
+    <button data-export-format="profile-view" class="btn" type="button">選択した側面画像（PNG）</button>
+    <button data-export-format="photo" class="btn" type="button">取り込み写真（PNG）</button>
+    <button data-export-format="original" class="btn" type="button">元の写真ファイル</button>
+    <button data-export-format="profile-photo" class="btn" type="button">横顔の撮影写真（PNG）</button>
+    <button data-export-format="case" class="btn" type="button">症例一式・再開用（JSON）</button>
+  </div>
+  <p class="hint">症例JSONには写真・3Dの元座標・調整値・分析条件・分析結果を保存します。ホーム画面の「保存ファイルから再開」で読み込めます。</p>
+  <p id="data-export-status" class="hint" role="status"></p>
+</dialog>
+
+<!-- 通常の印刷機能へ渡す静的なレポート。写真は端末内のdata URLのみ -->
+<section id="print-report" hidden aria-label="分析レポート"></section>
+
+<!-- 症例の保存 -->
+<dialog id="save-dialog" class="sheet">
+  <div class="sheet-head">
+    <h2>この症例を保存</h2>
+    <button type="button" class="icon-btn" data-close aria-label="閉じる">×</button>
+  </div>
+  <div class="save-ids">
+    <label class="field">
+      <span>症例番号（例 AB-123・任意）</span>
+      <input type="text" id="case-no" maxlength="12" placeholder="AB-123" autocomplete="off" autocapitalize="characters" spellcheck="false">
+    </label>
+    <label class="field">
+      <span>院内番号（最大10桁・任意）</span>
+      <input type="text" id="chart-no" maxlength="20" placeholder="0012345678" inputmode="numeric" autocomplete="off">
+    </label>
+  </div>
+  <label class="field">
+    <span>メモ（案の名前など）</span>
+    <input type="text" id="case-label" maxlength="60" placeholder="例: 両顎案A" autocomplete="off">
+  </label>
+  <p class="hint">写真と調整内容を<strong>この端末のブラウザ内にだけ</strong>保存します（外部には送信されません）。症例番号・院内番号は院内の他のアプリ（クリニックコア等）と同じ患者として結び付けるための番号です。氏名は入れないでください。</p>
+  <div class="btn-row dialog-actions">
+    <span id="save-status" class="hint"></span>
+    <button id="btn-save-case" class="btn btn-primary" type="button">保存する</button>
+  </div>
+</dialog>
+
+<!-- 比較画像 -->
+<dialog id="compare-dialog" class="sheet">
+  <div class="sheet-head">
+    <h2>比較画像</h2>
+    <button type="button" class="icon-btn" data-close aria-label="閉じる">×</button>
+  </div>
+  <div class="compare-scroll"><canvas id="compare-canvas"></canvas></div>
+  <div class="btn-row">
+    <button id="btn-export" class="btn btn-primary" type="button">画像を保存</button>
+    <span id="export-status" class="hint"></span>
+  </div>
+</dialog>
+
+<!-- データ設定ダイアログ -->
+<dialog id="settings-dialog" class="sheet">
+  <div class="sheet-head">
+    <h2>軟組織反応比率の設定</h2>
+    <button type="button" class="icon-btn" data-close aria-label="閉じる">×</button>
+  </div>
+  <p class="hint">硬組織（歯・骨）1mm の移動に対する軟組織の変化量の比率です。当院の過去症例データで調整できます。</p>
+  <div id="ratio-table"></div>
+  <h3>過去症例CSVから較正</h3>
+  <p class="hint">
+    CSV形式：<code>治療,部位,硬組織移動量mm,軟組織変化量mm</code>（1行目はヘッダ）。<br>
+    治療＝抜歯／上顎前進／上顎圧下／下顎後退／オトガイ形成／頬骨縮小、部位＝上唇／下唇／オトガイ／鼻下／頬骨。
+  </p>
+  <div class="btn-row">
+    <button id="btn-csv-import" class="btn" type="button">CSVを読み込む</button>
+    <input type="file" id="csv-input" accept=".csv,text/csv" hidden>
+    <button id="btn-csv-template" class="btn btn-ghost" type="button">CSVテンプレートを保存</button>
+  </div>
+  <div id="csv-result" hidden></div>
+  <div class="btn-row dialog-actions">
+    <button id="btn-ratio-reset" class="btn btn-ghost" type="button">初期値に戻す</button>
+    <button id="btn-ratio-save" class="btn btn-primary" type="button">保存して閉じる</button>
+  </div>
+</dialog>
+
+<div id="loading-overlay">
+  <div class="spinner"></div>
+  <p id="loading-text">顔認識エンジンを読み込んでいます…</p>
+  <div id="startup-recovery" hidden>
+    <p class="hint">通信を確認して再読み込みしてください。改善しない場合は「読み込みを修復」をお試しください。保存した写真・症例・設定は削除しません。</p>
+    <div class="btn-row">
+      <a class="btn" href="./?sim-recover=1">再読み込み</a>
+      <button id="btn-repair-startup" class="btn btn-primary" type="button">読み込みを修復</button>
+    </div>
+    <p><a href="./?sim-recover=1" target="_blank" rel="noopener">ブラウザで開く・ログインを確認</a></p>
+  </div>
+</div>
+
+<script src="js/boot.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

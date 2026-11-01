@@ -1,0 +1,230 @@
+/**
+ * backup-ui.js — 症例台帳（#cases-card）の末尾に「全症例をバックアップ（ZIP・写真込み）」「バックアップから復元」
+ * 「保管庫へ渡す写真（ZIP）」を付ける。index.html は変えず、ここで要素を作る。
+ *
+ * 使い方（app.js から 1 行）: createBackupUI({ listCases, getCase, saveFile, refreshCases })
+ *   listCases / getCase … cases.js。saveFile(name, blob) → 'saved' | 'declined' | 'unavailable'（app.js の saveFile）。
+ *   refreshCases … 復元後に台帳を描き直す（app.js の refreshCaseList）。
+ *   saveCase … 省略可。渡すなら savedAt を保って保存する関数（cases.js の saveCase は現在時刻で上書きするため既定では使わない）。
+ *   partBytes … 省略可。1 個の ZIP の目安上限（既定 1.5GB）。検査では .backup-tools の data-part-bytes でも小さくできる。
+ * 戻り値: { vaultHandoffButton(record), refresh(), backup(), restore(files), handoff(record) }
+ *   vaultHandoffButton(record) は台帳の各行に付けるボタン（行への追加は app.js 側）。
+ *   refresh() は保管庫の症例選択を台帳から作り直す。何度呼んでもよい（実行中の呼び出しはまとめ、内容が同じなら DOM を変えない）。
+ *   台帳の保存・削除のあと（app.js の refreshCaseList の最後）に呼ぶ想定。
+ * 台帳が大きいときは part1・part2… の複数の ZIP に分けて 1 つずつ保存する。保存できなかった part は、表示されるボタンで保存し直せる。
+ */
+import { PART_BYTES, createBackup, estimateBackup, restoreBackup, saveRestoredCase } from './backup.js';
+import { createVaultHandoff, vaultHandoffFileName } from './vault-handoff.js';
+
+const stamp = () => { const d = new Date(); const z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`; };
+const TRANSFER_HINT = '別の端末へ移すときは、保存した ZIP を AirDrop・USB メモリ・院内で許可された経路で運び、移した先で「バックアップから復元」を使ってください。クラウド同期や外部送信は行いません。';
+const mb = (bytes) => `${(bytes / 1048576).toFixed(1)}MB`;
+const sizeText = (bytes) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)}GB` : mb(bytes);
+
+export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase, saveFile, refreshCases = async () => {}, partBytes = PART_BYTES }) {
+  const card = document.getElementById('cases-card');
+  if (!card || typeof listCases !== 'function' || typeof getCase !== 'function' || typeof saveFile !== 'function') throw new Error('バックアップ機能を初期化できません。');
+  const box = document.createElement('div');
+  box.className = 'backup-tools';
+  box.innerHTML = `<h3>バックアップ・保管庫</h3>
+    <div class="btn-row"><button type="button" id="backup-create" class="btn btn-sm">全症例をバックアップ（ZIP・写真込み）</button><button type="button" id="backup-restore" class="btn btn-sm">バックアップから復元</button><input type="file" id="backup-input" accept=".zip,application/zip,application/x-zip-compressed" multiple hidden></div>
+    <p id="backup-status" class="hint" role="status" aria-live="polite"></p>
+    <div id="backup-parts" class="btn-row" hidden></div>
+    <p class="hint">バックアップには台帳の全症例（写真・追加写真・スキャン・分類・分析値）を入れます。台帳が大きいときは 1.5GB ごとに part1・part2… の複数の ZIP に分けます。復元は同じ症例（症例ID＋保存日時）を飛ばすので、何度読み込んでも重複しません。分けた ZIP は 1 つずつでも、まとめて選んでも、どの順でも復元できます。${TRANSFER_HINT}</p>
+    <div class="studio-fields"><label class="field"><span>保管庫へ渡す症例</span><select id="vault-case"><option value="">症例を選択</option></select></label></div>
+    <div class="btn-row"><button type="button" id="vault-handoff" class="btn btn-sm">保管庫へ渡す写真（ZIP）</button></div>
+    <p id="vault-status" class="hint" role="status" aria-live="polite"></p>
+    <p class="hint">保管庫（患者資料保管庫）向けの ZIP は、症例番号または症例IDのフォルダに写真（撮影元ファイル。無ければ処理用PNG）と manifest.json（症例番号・院内番号・医院・撮影日・ファイルの SHA-256）を入れます。氏名は含めません。保管庫の「取り込み待ちフォルダ」に展開して置くと、職員が患者へ割り当てます。自動送信はしません。</p>`;
+  card.append(box);
+  const $ = (id) => box.querySelector(`#${id}`);
+  const status = (id, message) => { $(id).textContent = message; };
+  const guard = (btnId, statusId, fn) => async (...args) => {
+    const btn = $(btnId);
+    if (btn.disabled) return null;
+    btn.disabled = true;
+    try { return await fn(...args); }
+    catch (e) { console.error(e); status(statusId, `失敗しました。${String(e?.message || e).slice(0, 160)}`); return null; }
+    finally { btn.disabled = false; }
+  };
+  /** 1 個の ZIP の目安上限。data-part-bytes（検査用）が正の数ならそれを使う。 */
+  const currentPartBytes = () => { const v = Number(box.dataset.partBytes); return Number.isFinite(v) && v > 0 ? v : partBytes; };
+
+  /** 直前に作った part。保存し直しボタン用に、次のバックアップまで持つ。 */
+  let lastParts = [];
+  function showPartButtons() {
+    const row = $('backup-parts');
+    row.replaceChildren();
+    row.hidden = lastParts.length < 2;
+    if (row.hidden) return;
+    const note = document.createElement('span');
+    note.className = 'hint';
+    note.textContent = '保存し直す：';
+    row.append(note);
+    lastParts.forEach((p, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'btn btn-sm btn-ghost'; btn.dataset.backupPart = String(i + 1);
+      btn.textContent = `part${i + 1}（${mb(p.blob.size)}）`;
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          const result = await saveFile(p.name, p.blob);
+          status('backup-status', result === 'saved' ? `part${i + 1}/${lastParts.length} の保存を開始しました。` : result === 'declined' ? `part${i + 1} の保存をキャンセルしました。` : 'この環境ではバックアップを保存できません。');
+        } catch (e) { console.error(e); status('backup-status', `失敗しました。${String(e?.message || e).slice(0, 160)}`); }
+        finally { btn.disabled = false; }
+      });
+      row.append(btn);
+    });
+  }
+
+  /** 台帳の全症例を完全レコードで読み直して ZIP にし、保存する。大きいときは part に分けて 1 つずつ保存する。 */
+  const backup = guard('backup-create', 'backup-status', async () => {
+    lastParts = []; showPartButtons();   // 前回の part を手放す
+    status('backup-status', '症例を読み込んでいます…');
+    const summaries = await listCases();
+    if (!summaries.length) { status('backup-status', 'バックアップする症例がありません。'); return null; }
+    const records = [];
+    for (const s of summaries) { const rec = await getCase(s.id); if (rec) records.push(rec); }
+    // 変換を始める前に、写真の大きさから合計を見積もって知らせる
+    const limit = currentPartBytes(), estimate = estimateBackup(records, { partBytes: limit });
+    const plan = `${records.length}件・合計 約${sizeText(estimate.bytes)}（見積もり）${estimate.parts > 1 ? `。約${estimate.parts}個の ZIP（part1〜）に分けて保存します` : ''}`;
+    status('backup-status', `${plan}。ZIP を作成しています…`);
+    const made = await createBackup({ records, partBytes: limit, onProgress: (p) => { if (p.phase === 'case') status('backup-status', `${plan}。ZIP を作成中 ${p.done}/${p.total} 件…`); } });
+    records.length = 0;
+    const name = stamp(), n = made.parts.length;
+    lastParts = made.parts.map((blob, i) => ({ blob, name: n === 1 ? `ozaki-face-studio-backup-${name}.zip` : `ozaki-face-studio-backup-${name}-part${i + 1}.zip` }));
+    let saved = 0, last = 'saved';
+    for (const [i, p] of lastParts.entries()) {
+      if (n > 1) status('backup-status', `ZIP を保存しています（part${i + 1}/${n}）…`);
+      last = await saveFile(p.name, p.blob);
+      if (last !== 'saved') break;
+      saved++;
+    }
+    const bytes = made.parts.reduce((s, b) => s + b.size, 0);
+    if (n === 1) lastParts = [];   // 1 個のときは保存し直しのボタンを出さないので、大きな Blob を持ち続けない（iPhone のメモリ対策）
+    showPartButtons();
+    const failed = made.failed.length ? ` ${made.failed.length}件は含められませんでした（${made.failed.map((f) => f.reason).join(' / ').slice(0, 200)}）。` : '';
+    const originals = made.originals ? ` 撮影元（HEIC など再開用 JSON に入らない形式）${made.originals}件は originals/ に別ファイルで入れました。` : '';
+    const split = n > 1 ? `・${n}個に分割（part1〜part${n}）` : '';
+    if (saved === n) status('backup-status', `バックアップ ZIP（${made.count}件・写真込み・${mb(bytes)}${split}）の保存を開始しました。${originals}${failed}${n > 1 ? '保存されなかった part は下のボタンで保存し直せます。' : ''}${TRANSFER_HINT}`);
+    else if (last === 'declined') status('backup-status', n > 1 ? `part${saved + 1}/${n} の保存をキャンセルしました${saved ? `（part${saved}まで保存を開始済み）` : ''}。下のボタンで残りを保存できます。` : 'バックアップの保存をキャンセルしました。');
+    else status('backup-status', 'この環境ではバックアップを保存できません。');
+    return made;
+  });
+
+  /** 分けたバックアップの復元済み part（作成日時ごと）。この画面を開いている間だけ覚える。 */
+  const restoredParts = new Map();
+  /** ZIP を読み、既存の台帳と突き合わせて復元する。files は File 1 つか FileList／配列（part を名前順に 1 つずつ復元）。 */
+  const restore = guard('backup-restore', 'backup-status', async (files) => {
+    const list = (files instanceof Blob ? [files] : [...(files || [])]).filter((f) => f instanceof Blob)
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ja', { numeric: true }));
+    if (!list.length) return null;
+    const sum = { restored: 0, skipped: 0, failed: [], total: 0, originals: 0, results: [] };
+    for (const [i, file] of list.entries()) {
+      const prefix = list.length > 1 ? `ZIP ${i + 1}/${list.length}：` : '';
+      status('backup-status', `${prefix}バックアップを確認しています…`);
+      let result;
+      try {
+        const existing = await listCases();   // 前の part で入れた症例も重複判定に含める
+        result = await restoreBackup(file, { existing, saveCase, onProgress: (p) => status('backup-status', `${prefix}復元中 ${p.done}/${p.total} 件…`) });
+      } catch (e) {
+        if (list.length === 1) throw e;
+        sum.failed.push({ name: file.name || `ZIP ${i + 1}`, reason: String(e?.message || e).slice(0, 200) });
+        continue;
+      }
+      sum.results.push(result);
+      for (const k of ['restored', 'skipped', 'total', 'originals']) sum[k] += result[k];
+      sum.failed.push(...result.failed);
+      if (result.parts > 1) {
+        const key = result.backupCreatedAt || '?';
+        const seen = restoredParts.get(key) || { parts: result.parts, done: new Set() };
+        seen.parts = Math.max(seen.parts, result.parts); seen.done.add(result.part);
+        restoredParts.set(key, seen);
+      }
+    }
+    await refreshCases();
+    await refreshVaultCases();
+    const partsNote = [...new Set(sum.results.filter((r) => r.parts > 1).map((r) => r.backupCreatedAt || '?'))].map((key) => {
+      const seen = restoredParts.get(key), missing = [];
+      for (let k = 1; k <= seen.parts; k++) if (!seen.done.has(k)) missing.push(`part${k}`);
+      return missing.length ? ` このバックアップは ${seen.parts}個の ZIP に分かれています（復元済み: ${[...seen.done].sort((a, b) => a - b).map((k) => `part${k}`).join('・')}／残り: ${missing.join('・')}）。残りの ZIP も復元してください。`
+        : ` 分けた ZIP（全 ${seen.parts}個）をすべて復元しました。`;
+    }).join('');
+    const failed = sum.failed.length ? ` 失敗 ${sum.failed.length}件（${sum.failed.map((f) => `${f.name}: ${f.reason}`).join(' / ').slice(0, 300)}）。` : '';
+    const originals = sum.originals ? ` 撮影元（HEIC など）${sum.originals}件を戻しました。` : '';
+    status('backup-status', `復元 ${sum.restored}件・重複のため省略 ${sum.skipped}件・失敗 ${sum.failed.length}件（ZIP 内 ${sum.total}件）。${originals}${failed}${partsNote}`);
+    return list.length === 1 ? sum.results[0] : sum;
+  });
+  $('backup-create').addEventListener('click', () => backup());
+  $('backup-restore').addEventListener('click', () => $('backup-input').click());
+  $('backup-input').addEventListener('change', async (e) => { const files = [...(e.target.files || [])]; e.target.value = ''; await restore(files); });
+
+  /** 1 症例の写真を保管庫向け ZIP にして保存する。record は summary（id だけ使う）でも完全レコードでもよい。 */
+  async function handoff(record, statusId = 'vault-status') {
+    const full = record?.photo instanceof Blob ? record : await getCase(record?.id);
+    if (!full) { refreshVaultCases(); throw new Error('症例を読み込めませんでした。'); }
+    const blob = await createVaultHandoff(full);
+    const result = await saveFile(vaultHandoffFileName(full), blob);
+    status(statusId, result === 'saved' ? '保管庫向けの写真 ZIP の保存を開始しました。保管庫の取り込み待ちフォルダに展開して置いてください（自動送信はしません）。'
+      : result === 'declined' ? '保存をキャンセルしました。' : 'この環境では保存できません。');
+    return blob;
+  }
+  const handoffSelected = guard('vault-handoff', 'vault-status', async () => {
+    const value = $('vault-case').value;
+    if (!value) { status('vault-status', '保管庫へ渡す症例を選んでください。'); return null; }
+    return handoff({ id: Number(value) });
+  });
+  $('vault-handoff').addEventListener('click', () => handoffSelected());
+
+  /**
+   * 保管庫の選択肢を台帳から作り直す（表示中の選択は保つ。消えた症例を選んでいたら未選択に戻す）。
+   * 読むのは台帳の索引（listCases。写真は読まない）だけ。実行中に呼ばれたら、終わったあとにもう一度だけ読み直す。
+   * 選択肢が前回と同じなら DOM を変えない（iPhone で選択中のピッカーを閉じさせない）。
+   */
+  let refreshing = null, again = false, signature = null;
+  function renderVaultCases(cases) {
+    const options = cases.map((c) => {
+      const date = Number.isFinite(c.savedAt) ? new Date(c.savedAt).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' }) : '';
+      return [String(c.id), [c.clinical?.caseNo, c.label, date].filter(Boolean).join(' ／ ')];
+    });
+    const next = JSON.stringify(options);
+    if (next === signature) return;
+    signature = next;
+    const select = $('vault-case'), current = select.value;
+    select.replaceChildren(new Option('症例を選択', ''), ...options.map(([value, label]) => new Option(label, value)));
+    select.value = options.some(([value]) => value === current) ? current : '';
+  }
+  function refreshVaultCases() {
+    if (refreshing) { again = true; return refreshing; }
+    const run = (async () => {
+      await null;   // refreshing へ代入し終えてから読む（listCases が同期で失敗しても refreshing を確実に戻すため）
+      try {
+        do {
+          again = false;
+          let cases = null;
+          try { cases = await listCases(); } catch { cases = null; }
+          if (Array.isArray(cases)) renderVaultCases(cases);
+        } while (again);
+      } finally { if (refreshing === run) refreshing = null; }   // 最後の描画と同じ処理の中で戻す（呼び出しを取りこぼさない）
+    })();
+    refreshing = run;
+    return run;
+  }
+  $('vault-case').addEventListener('focus', () => refreshVaultCases());
+  refreshVaultCases();
+
+  /** 台帳の各行に付けるボタン。クリックでその症例の写真 ZIP を保存する。 */
+  function vaultHandoffButton(record) {
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'btn btn-sm btn-ghost vault-handoff'; btn.dataset.vaultHandoff = String(record?.id ?? '');
+    btn.textContent = '保管庫へ';
+    btn.title = '保管庫へ渡す写真（ZIP）';
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try { await handoff(record, 'vault-status'); }
+      catch (e) { console.error(e); status('vault-status', `失敗しました。${String(e?.message || e).slice(0, 160)}`); }
+      finally { btn.disabled = false; }
+    });
+    return btn;
+  }
+  return { vaultHandoffButton, refresh: refreshVaultCases, backup, restore, handoff };
+}
