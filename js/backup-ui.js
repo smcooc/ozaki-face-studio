@@ -1,5 +1,5 @@
 /**
- * backup-ui.js — 症例台帳（#cases-card）の末尾に「全症例をバックアップ（ZIP・写真込み）」「バックアップから復元」
+ * backup-ui.js — 症例台帳（#cases-card）の末尾に「全症例をバックアップ（写真込み）」「バックアップから復元」
  * 「保管庫へ渡す写真（ZIP）」を付ける。index.html は変えず、ここで要素を作る。
  *
  * 使い方（app.js から 1 行）: createBackupUI({ listCases, getCase, saveFile, refreshCases })
@@ -12,12 +12,20 @@
  *   refresh() は保管庫の症例選択を台帳から作り直す。何度呼んでもよい（実行中の呼び出しはまとめ、内容が同じなら DOM を変えない）。
  *   台帳の保存・削除のあと（app.js の refreshCaseList の最後）に呼ぶ想定。
  * 台帳が大きいときは part1・part2… の複数の ZIP に分けて 1 つずつ保存する。保存できなかった part は、表示されるボタンで保存し直せる。
+ * 2026-11-14: パスワードで暗号化して保存できる（backup-crypto.js、既定でオン。拡張子 .ozbk）。院長の指示「バックアップは
+ * Dropbox へ暗号化して取る」のため。復元は暗号化したファイルを自動で見分け、パスワード欄の値で復号してから従来どおり戻す。
+ * パスワード欄は type="text"＋文字を隠す CSS にしている（iPad の Safari で、パスワード欄に触れるとブラウザが落ちる事例が
+ * 院長の端末であったため、パスワードの自動入力の仕組みを呼ばない）。パスワードは端末に保存せず、使い終わったら欄を空にする。
  */
 import { PART_BYTES, createBackup, estimateBackup, restoreBackup, saveRestoredCase } from './backup.js';
+import { encryptBackup, decryptBackup, isEncryptedBackup, passwordProblem, ENCRYPTED_EXT, MIN_PASSWORD } from './backup-crypto.js';
 import { createVaultHandoff, vaultHandoffFileName } from './vault-handoff.js';
 
 const stamp = () => { const d = new Date(); const z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`; };
-const TRANSFER_HINT = '別の端末へ移すときは、保存した ZIP を AirDrop・USB メモリ・院内で許可された経路で運び、移した先で「バックアップから復元」を使ってください。クラウド同期や外部送信は行いません。';
+const TRANSFER_HINT = '別の端末へ移すときは、保存した ZIP を AirDrop・USB メモリ・院内で許可された経路で運び、移した先で「バックアップから復元」を使ってください。クラウド同期や外部送信は行いません。暗号化していない ZIP は Dropbox・OneDrive・デスクトップに置かないでください。';
+const ENCRYPTED_HINT = `暗号化したファイル（${ENCRYPTED_EXT}）は Dropbox・iCloud Drive・AirDrop などで運べます。移した先で同じパスワードを入れてから「バックアップから復元」を使ってください。アプリが自動でクラウドへ送ることはありません。`;
+const MASKED = 'type="text" class="masked-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"';
+const USER_ERRORS = new Set(['no-password', 'wrong-password', 'corrupted']);
 const mb = (bytes) => `${(bytes / 1048576).toFixed(1)}MB`;
 const sizeText = (bytes) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)}GB` : mb(bytes);
 
@@ -27,7 +35,15 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
   const box = document.createElement('div');
   box.className = 'backup-tools';
   box.innerHTML = `<h3>バックアップ・保管庫</h3>
-    <div class="btn-row"><button type="button" id="backup-create" class="btn btn-sm">全症例をバックアップ（ZIP・写真込み）</button><button type="button" id="backup-restore" class="btn btn-sm">バックアップから復元</button><input type="file" id="backup-input" accept=".zip,application/zip,application/x-zip-compressed" multiple hidden></div>
+    <div class="backup-crypto">
+      <label class="backup-check"><input type="checkbox" id="backup-encrypt" checked> パスワードで暗号化する（おすすめ。Dropbox・iCloud Drive などに置けます）</label>
+      <div class="studio-fields">
+        <label class="field"><span>パスワード（${MIN_PASSWORD}文字以上）</span><input id="backup-pass" ${MASKED}></label>
+        <label class="field"><span>確認のため、もう一度（作るときだけ）</span><input id="backup-pass2" ${MASKED}></label>
+      </div>
+      <p class="hint">パスワードは端末に保存せず、どこにも送りません。<strong>忘れると、暗号化したバックアップは誰にも戻せません（開発者にも）。</strong>紙など別の場所に控えてください。復元するときも、ここに同じパスワードを入れてから「バックアップから復元」を選びます。</p>
+    </div>
+    <div class="btn-row"><button type="button" id="backup-create" class="btn btn-sm">全症例をバックアップ（写真込み）</button><button type="button" id="backup-restore" class="btn btn-sm">バックアップから復元</button><input type="file" id="backup-input" accept=".zip,${ENCRYPTED_EXT},application/zip,application/x-zip-compressed,application/octet-stream" multiple hidden></div>
     <p id="backup-status" class="hint" role="status" aria-live="polite"></p>
     <div id="backup-parts" class="btn-row" hidden></div>
     <p class="hint">バックアップには台帳の全症例（写真・追加写真・スキャン・分類・分析値）を入れます。台帳が大きいときは 1.5GB ごとに part1・part2… の複数の ZIP に分けます。復元は同じ症例（症例ID＋保存日時）を飛ばすので、何度読み込んでも重複しません。分けた ZIP は 1 つずつでも、まとめて選んでも、どの順でも復元できます。${TRANSFER_HINT}</p>
@@ -43,7 +59,10 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     if (btn.disabled) return null;
     btn.disabled = true;
     try { return await fn(...args); }
-    catch (e) { console.error(e); status(statusId, `失敗しました。${String(e?.message || e).slice(0, 160)}`); return null; }
+    catch (e) {
+      if (!USER_ERRORS.has(e?.code)) console.error(e);   // パスワードの入れ忘れ・違い・壊れたファイルは画面の案内だけ（不具合の記録にしない）
+      status(statusId, `失敗しました。${String(e?.message || e).slice(0, 160)}`); return null;
+    }
     finally { btn.disabled = false; }
   };
   /** 1 個の ZIP の目安上限。data-part-bytes（検査用）が正の数ならそれを使う。 */
@@ -76,8 +95,18 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     });
   }
 
+  const passField = $('backup-pass'), confirmField = $('backup-pass2');
+  const clearPasswords = () => { passField.value = ''; confirmField.value = ''; };
+
   /** 台帳の全症例を完全レコードで読み直して ZIP にし、保存する。大きいときは part に分けて 1 つずつ保存する。 */
   const backup = guard('backup-create', 'backup-status', async () => {
+    // 暗号化するときは、症例を読み始める前にパスワードを確かめる
+    const encrypt = $('backup-encrypt').checked, password = passField.value;
+    if (encrypt) {
+      const problem = passwordProblem(password);
+      if (problem) { status('backup-status', `${problem}（暗号化しないで ZIP のまま保存するときは「パスワードで暗号化する」のチェックを外します。）`); passField.focus(); return null; }
+      if (password.normalize('NFC') !== confirmField.value.normalize('NFC')) { status('backup-status', '確認のパスワードが一致しません。同じパスワードを 2 回入れてください。'); confirmField.focus(); return null; }
+    }
     lastParts = []; showPartButtons();   // 前回の part を手放す
     status('backup-status', '症例を読み込んでいます…');
     const summaries = await listCases();
@@ -91,21 +120,36 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     const made = await createBackup({ records, partBytes: limit, onProgress: (p) => { if (p.phase === 'case') status('backup-status', `${plan}。ZIP を作成中 ${p.done}/${p.total} 件…`); } });
     records.length = 0;
     const name = stamp(), n = made.parts.length;
-    lastParts = made.parts.map((blob, i) => ({ blob, name: n === 1 ? `ozaki-face-studio-backup-${name}.zip` : `ozaki-face-studio-backup-${name}-part${i + 1}.zip` }));
+    const zipName = (i) => (n === 1 ? `ozaki-face-studio-backup-${name}.zip` : `ozaki-face-studio-backup-${name}-part${i + 1}.zip`);
+    if (encrypt) {
+      // part ごとに暗号化し、元の ZIP はすぐ手放す（iPhone のメモリ対策）。ファイル名は ZIP の名前の拡張子だけ .ozbk にする
+      lastParts = [];
+      for (const [i, zip] of made.parts.entries()) {
+        const label = n > 1 ? `（part${i + 1}/${n}）` : '';
+        status('backup-status', `${plan}。暗号化しています${label}…`);
+        const blob = await encryptBackup(zip, password, { name: zipName(i), onProgress: (p) => { if (p.total > 1) status('backup-status', `${plan}。暗号化しています${label} ${Math.round((p.done / p.total) * 100)}%…`); } });
+        made.parts[i] = null;
+        lastParts.push({ blob, name: zipName(i).replace(/\.zip$/, ENCRYPTED_EXT) });
+      }
+      clearPasswords();
+    } else {
+      lastParts = made.parts.map((blob, i) => ({ blob, name: zipName(i) }));
+    }
     let saved = 0, last = 'saved';
     for (const [i, p] of lastParts.entries()) {
-      if (n > 1) status('backup-status', `ZIP を保存しています（part${i + 1}/${n}）…`);
+      if (n > 1) status('backup-status', `${encrypt ? '暗号化したバックアップ' : 'ZIP'}を保存しています（part${i + 1}/${n}）…`);
       last = await saveFile(p.name, p.blob);
       if (last !== 'saved') break;
       saved++;
     }
-    const bytes = made.parts.reduce((s, b) => s + b.size, 0);
+    const bytes = lastParts.reduce((s, p) => s + p.blob.size, 0);
     if (n === 1) lastParts = [];   // 1 個のときは保存し直しのボタンを出さないので、大きな Blob を持ち続けない（iPhone のメモリ対策）
     showPartButtons();
     const failed = made.failed.length ? ` ${made.failed.length}件は含められませんでした（${made.failed.map((f) => f.reason).join(' / ').slice(0, 200)}）。` : '';
     const originals = made.originals ? ` 撮影元（HEIC など再開用 JSON に入らない形式）${made.originals}件は originals/ に別ファイルで入れました。` : '';
     const split = n > 1 ? `・${n}個に分割（part1〜part${n}）` : '';
-    if (saved === n) status('backup-status', `バックアップ ZIP（${made.count}件・写真込み・${mb(bytes)}${split}）の保存を開始しました。${originals}${failed}${n > 1 ? '保存されなかった part は下のボタンで保存し直せます。' : ''}${TRANSFER_HINT}`);
+    const what = encrypt ? `暗号化したバックアップ（${ENCRYPTED_EXT}、${made.count}件・写真込み・${mb(bytes)}${split}）` : `バックアップ ZIP（${made.count}件・写真込み・${mb(bytes)}${split}）`;
+    if (saved === n) status('backup-status', `${what}の保存を開始しました。${originals}${failed}${n > 1 ? '保存されなかった part は下のボタンで保存し直せます。' : ''}${encrypt ? ENCRYPTED_HINT : TRANSFER_HINT}`);
     else if (last === 'declined') status('backup-status', n > 1 ? `part${saved + 1}/${n} の保存をキャンセルしました${saved ? `（part${saved}まで保存を開始済み）` : ''}。下のボタンで残りを保存できます。` : 'バックアップの保存をキャンセルしました。');
     else status('backup-status', 'この環境ではバックアップを保存できません。');
     return made;
@@ -119,13 +163,24 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
       .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ja', { numeric: true }));
     if (!list.length) return null;
     const sum = { restored: 0, skipped: 0, failed: [], total: 0, originals: 0, results: [] };
+    let decrypted = 0;
     for (const [i, file] of list.entries()) {
       const prefix = list.length > 1 ? `ZIP ${i + 1}/${list.length}：` : '';
       status('backup-status', `${prefix}バックアップを確認しています…`);
       let result;
       try {
+        // 暗号化したバックアップ（.ozbk）は、パスワード欄の値で復号して ZIP に戻してから、従来どおり復元する
+        let zip = file;
+        if (await isEncryptedBackup(file)) {
+          if (!passField.value) {
+            const e = new Error('暗号化したバックアップです。上の「パスワード」に作ったときのパスワードを入れてから、もう一度選んでください。'); e.code = 'no-password'; throw e;
+          }
+          status('backup-status', `${prefix}暗号化を解いています…`);
+          zip = (await decryptBackup(file, passField.value, { onProgress: (p) => { if (p.total > 1) status('backup-status', `${prefix}暗号化を解いています ${Math.round((p.done / p.total) * 100)}%…`); } })).blob;
+          decrypted++;
+        }
         const existing = await listCases();   // 前の part で入れた症例も重複判定に含める
-        result = await restoreBackup(file, { existing, saveCase, onProgress: (p) => status('backup-status', `${prefix}復元中 ${p.done}/${p.total} 件…`) });
+        result = await restoreBackup(zip, { existing, saveCase, onProgress: (p) => status('backup-status', `${prefix}復元中 ${p.done}/${p.total} 件…`) });
       } catch (e) {
         if (list.length === 1) throw e;
         sum.failed.push({ name: file.name || `ZIP ${i + 1}`, reason: String(e?.message || e).slice(0, 200) });
@@ -141,9 +196,10 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
         restoredParts.set(key, seen);
       }
     }
+    if (decrypted) clearPasswords();   // 復号に使ったパスワードは画面に残さない
     await refreshCases();
     await refreshVaultCases();
-    const partsNote = [...new Set(sum.results.filter((r) => r.parts > 1).map((r) => r.backupCreatedAt || '?'))].map((key) => {
+    const partsNote =[...new Set(sum.results.filter((r) => r.parts > 1).map((r) => r.backupCreatedAt || '?'))].map((key) => {
       const seen = restoredParts.get(key), missing = [];
       for (let k = 1; k <= seen.parts; k++) if (!seen.done.has(k)) missing.push(`part${k}`);
       return missing.length ? ` このバックアップは ${seen.parts}個の ZIP に分かれています（復元済み: ${[...seen.done].sort((a, b) => a - b).map((k) => `part${k}`).join('・')}／残り: ${missing.join('・')}）。残りの ZIP も復元してください。`

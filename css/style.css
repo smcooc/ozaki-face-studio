@@ -77,6 +77,11 @@ html.ws-open, html.ws-open body { overflow: hidden; overscroll-behavior: none; }
 .auto-capture-chips span.is-optional { opacity: 0.75; }
 .auto-capture progress { width: 100%; }
 .auto-capture .hint { margin: 4px 0 0; }
+/* バックアップの暗号化：パスワード欄は type="text" のまま文字を隠す（iPad の Safari でパスワード欄に触れると落ちる事例があったため、自動入力を呼ばない） */
+.masked-input { -webkit-text-security: disc; }
+.backup-crypto { margin: 6px 0 4px; }
+.backup-check { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 6px; }
+.backup-check input { width: 20px; height: 20px; flex: none; }
 /* 動画から自動で選ぶ：読み込み中の動画は画面に出さない（iPhone でフレームを描けるよう、display:none ではなく見えない大きさで置く） */
 .video-source { position: fixed; left: -4px; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
 #photo-preview-wrap { text-align: center; }
