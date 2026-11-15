@@ -83,6 +83,14 @@ html.ws-open, html.ws-open body { overflow: hidden; overscroll-behavior: none; }
 .backup-check { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 6px; }
 .backup-check input { width: 20px; height: 20px; flex: none; }
 /* 動画から自動で選ぶ：読み込み中の動画は画面に出さない（iPhone でフレームを描けるよう、display:none ではなく見えない大きさで置く） */
+/* 端末の中の症例を守る（storage-guard.js、2026-11-15） */
+.storage-guard { margin: 4px 0 10px; }
+.storage-line { margin: 0 0 6px; padding: 8px 10px; border-radius: 10px; background: var(--c-primary-soft); line-height: 1.5; }
+.storage-line[data-level="never"], .storage-line[data-level="stale"] { background: #fff4e0; border: 1px solid var(--c-accent); font-weight: 600; }
+.storage-guard .hint { margin: 4px 0; }
+.home-screen-notice { border: 2px solid var(--c-accent); background: #fffaf0; }
+.home-screen-notice h2 { margin-top: 0; }
+.home-screen-notice p { line-height: 1.6; }
 .video-source { position: fixed; left: -4px; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
 #photo-preview-wrap { text-align: center; }
 #photo-canvas { max-width: 100%; max-height: 50vh; height: auto; border-radius: 10px; border: 1px solid var(--c-border); }

@@ -16,6 +16,9 @@
  * Dropbox へ暗号化して取る」のため。復元は暗号化したファイルを自動で見分け、パスワード欄の値で復号してから従来どおり戻す。
  * パスワード欄は type="text"＋文字を隠す CSS にしている（iPad の Safari で、パスワード欄に触れるとブラウザが落ちる事例が
  * 院長の端末であったため、パスワードの自動入力の仕組みを呼ばない）。パスワードは端末に保存せず、使い終わったら欄を空にする。
+ * 2026-11-15: 「バックアップする症例」で 1 件だけを選んで書き出せる（例：iPhone で撮って iPad で説明する。中身は全症例の
+ * バックアップと同じ形式なので、移した先の「バックアップから復元」で戻る）。全症例をすべて保存し終えたときだけ
+ * onBackup({ count, encrypted }) を呼ぶ（storage-guard.js が「最後のバックアップ」として覚える。1 件だけのときは呼ばない）。
  */
 import { PART_BYTES, createBackup, estimateBackup, restoreBackup, saveRestoredCase } from './backup.js';
 import { encryptBackup, decryptBackup, isEncryptedBackup, passwordProblem, ENCRYPTED_EXT, MIN_PASSWORD } from './backup-crypto.js';
@@ -26,10 +29,11 @@ const TRANSFER_HINT = '別の端末へ移すときは、保存した ZIP を Air
 const ENCRYPTED_HINT = `暗号化したファイル（${ENCRYPTED_EXT}）は Dropbox・iCloud Drive・AirDrop などで運べます。移した先で同じパスワードを入れてから「バックアップから復元」を使ってください。アプリが自動でクラウドへ送ることはありません。`;
 const MASKED = 'type="text" class="masked-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"';
 const USER_ERRORS = new Set(['no-password', 'wrong-password', 'corrupted']);
+const ALL_LABEL = '全症例をバックアップ（写真込み）', ONE_LABEL = '選んだ症例を書き出す（写真込み）';
 const mb = (bytes) => `${(bytes / 1048576).toFixed(1)}MB`;
 const sizeText = (bytes) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)}GB` : mb(bytes);
 
-export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase, saveFile, refreshCases = async () => {}, partBytes = PART_BYTES }) {
+export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase, saveFile, refreshCases = async () => {}, partBytes = PART_BYTES, onBackup = null }) {
   const card = document.getElementById('cases-card');
   if (!card || typeof listCases !== 'function' || typeof getCase !== 'function' || typeof saveFile !== 'function') throw new Error('バックアップ機能を初期化できません。');
   const box = document.createElement('div');
@@ -43,9 +47,11 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
       </div>
       <p class="hint">パスワードは端末に保存せず、どこにも送りません。<strong>忘れると、暗号化したバックアップは誰にも戻せません（開発者にも）。</strong>紙など別の場所に控えてください。復元するときも、ここに同じパスワードを入れてから「バックアップから復元」を選びます。</p>
     </div>
-    <div class="btn-row"><button type="button" id="backup-create" class="btn btn-sm">全症例をバックアップ（写真込み）</button><button type="button" id="backup-restore" class="btn btn-sm">バックアップから復元</button><input type="file" id="backup-input" accept=".zip,${ENCRYPTED_EXT},application/zip,application/x-zip-compressed,application/octet-stream" multiple hidden></div>
+    <div class="studio-fields"><label class="field"><span>バックアップする症例</span><select id="backup-scope"><option value="">全症例</option></select></label></div>
+    <div class="btn-row"><button type="button" id="backup-create" class="btn btn-sm">${ALL_LABEL}</button><button type="button" id="backup-restore" class="btn btn-sm">バックアップから復元</button><input type="file" id="backup-input" accept=".zip,${ENCRYPTED_EXT},application/zip,application/x-zip-compressed,application/octet-stream" multiple hidden></div>
     <p id="backup-status" class="hint" role="status" aria-live="polite"></p>
     <div id="backup-parts" class="btn-row" hidden></div>
+    <p class="hint">「バックアップする症例」で 1 件を選ぶと、その症例だけを書き出せます（例：iPhone で撮って iPad で説明する。移した先の「バックアップから復元」で戻ります）。「最後のバックアップ」の記録は、全症例を保存したときだけ更新します。</p>
     <p class="hint">バックアップには台帳の全症例（写真・追加写真・スキャン・分類・分析値）を入れます。台帳が大きいときは 1.5GB ごとに part1・part2… の複数の ZIP に分けます。復元は同じ症例（症例ID＋保存日時）を飛ばすので、何度読み込んでも重複しません。分けた ZIP は 1 つずつでも、まとめて選んでも、どの順でも復元できます。${TRANSFER_HINT}</p>
     <div class="studio-fields"><label class="field"><span>保管庫へ渡す症例</span><select id="vault-case"><option value="">症例を選択</option></select></label></div>
     <div class="btn-row"><button type="button" id="vault-handoff" class="btn btn-sm">保管庫へ渡す写真（ZIP）</button></div>
@@ -109,18 +115,26 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     }
     lastParts = []; showPartButtons();   // 前回の part を手放す
     status('backup-status', '症例を読み込んでいます…');
-    const summaries = await listCases();
-    if (!summaries.length) { status('backup-status', 'バックアップする症例がありません。'); return null; }
+    // 1 件だけを選んでいれば、その症例だけ（ファイル名にも症例名・症例番号は入れない）
+    const one = $('backup-scope').value;
     const records = [];
-    for (const s of summaries) { const rec = await getCase(s.id); if (rec) records.push(rec); }
+    if (one) {
+      const rec = await getCase(Number(one));
+      if (!rec) { refreshVaultCases(); status('backup-status', '選んだ症例が見つかりません。症例を選び直してください。'); return null; }
+      records.push(rec);
+    } else {
+      const summaries = await listCases();
+      if (!summaries.length) { status('backup-status', 'バックアップする症例がありません。'); return null; }
+      for (const s of summaries) { const rec = await getCase(s.id); if (rec) records.push(rec); }
+    }
     // 変換を始める前に、写真の大きさから合計を見積もって知らせる
     const limit = currentPartBytes(), estimate = estimateBackup(records, { partBytes: limit });
-    const plan = `${records.length}件・合計 約${sizeText(estimate.bytes)}（見積もり）${estimate.parts > 1 ? `。約${estimate.parts}個の ZIP（part1〜）に分けて保存します` : ''}`;
+    const plan = `${one ? '選んだ症例 ' : ''}${records.length}件・合計 約${sizeText(estimate.bytes)}（見積もり）${estimate.parts > 1 ? `。約${estimate.parts}個の ZIP（part1〜）に分けて保存します` : ''}`;
     status('backup-status', `${plan}。ZIP を作成しています…`);
     const made = await createBackup({ records, partBytes: limit, onProgress: (p) => { if (p.phase === 'case') status('backup-status', `${plan}。ZIP を作成中 ${p.done}/${p.total} 件…`); } });
     records.length = 0;
-    const name = stamp(), n = made.parts.length;
-    const zipName = (i) => (n === 1 ? `ozaki-face-studio-backup-${name}.zip` : `ozaki-face-studio-backup-${name}-part${i + 1}.zip`);
+    const name = stamp(), n = made.parts.length, base = one ? 'ozaki-face-studio-case' : 'ozaki-face-studio-backup';
+    const zipName = (i) => (n === 1 ? `${base}-${name}.zip` : `${base}-${name}-part${i + 1}.zip`);
     if (encrypt) {
       // part ごとに暗号化し、元の ZIP はすぐ手放す（iPhone のメモリ対策）。ファイル名は ZIP の名前の拡張子だけ .ozbk にする
       lastParts = [];
@@ -148,8 +162,13 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     const failed = made.failed.length ? ` ${made.failed.length}件は含められませんでした（${made.failed.map((f) => f.reason).join(' / ').slice(0, 200)}）。` : '';
     const originals = made.originals ? ` 撮影元（HEIC など再開用 JSON に入らない形式）${made.originals}件は originals/ に別ファイルで入れました。` : '';
     const split = n > 1 ? `・${n}個に分割（part1〜part${n}）` : '';
-    const what = encrypt ? `暗号化したバックアップ（${ENCRYPTED_EXT}、${made.count}件・写真込み・${mb(bytes)}${split}）` : `バックアップ ZIP（${made.count}件・写真込み・${mb(bytes)}${split}）`;
-    if (saved === n) status('backup-status', `${what}の保存を開始しました。${originals}${failed}${n > 1 ? '保存されなかった part は下のボタンで保存し直せます。' : ''}${encrypt ? ENCRYPTED_HINT : TRANSFER_HINT}`);
+    const count = `${one ? '選んだ症例 ' : ''}${made.count}件`;
+    const what = encrypt ? `暗号化したバックアップ（${ENCRYPTED_EXT}、${count}・写真込み・${mb(bytes)}${split}）` : `バックアップ ZIP（${count}・写真込み・${mb(bytes)}${split}）`;
+    if (saved === n) {
+      status('backup-status', `${what}の保存を開始しました。${originals}${failed}${n > 1 ? '保存されなかった part は下のボタンで保存し直せます。' : ''}${encrypt ? ENCRYPTED_HINT : TRANSFER_HINT}`);
+      // 全症例をすべて保存し終えたときだけ「最後のバックアップ」として知らせる（含められなかった症例があれば数えない）
+      if (!one && !made.failed.length) { try { await onBackup?.({ count: made.count, encrypted: encrypt }); } catch (e) { console.error(e); } }
+    }
     else if (last === 'declined') status('backup-status', n > 1 ? `part${saved + 1}/${n} の保存をキャンセルしました${saved ? `（part${saved}まで保存を開始済み）` : ''}。下のボタンで残りを保存できます。` : 'バックアップの保存をキャンセルしました。');
     else status('backup-status', 'この環境ではバックアップを保存できません。');
     return made;
@@ -245,10 +264,19 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     const next = JSON.stringify(options);
     if (next === signature) return;
     signature = next;
-    const select = $('vault-case'), current = select.value;
-    select.replaceChildren(new Option('症例を選択', ''), ...options.map(([value, label]) => new Option(label, value)));
+    fillSelect($('vault-case'), '症例を選択', options);
+    fillSelect($('backup-scope'), `全症例（${options.length}件）`, options);   // 消えた症例を選んでいたら全症例に戻る
+    syncScopeLabel();
+  }
+  function fillSelect(select, first, options) {
+    const current = select.value;
+    select.replaceChildren(new Option(first, ''), ...options.map(([value, label]) => new Option(label, value)));
     select.value = options.some(([value]) => value === current) ? current : '';
   }
+  /** 1 件だけを選んでいるときは、ボタンの名前を「選んだ症例を書き出す」にする。 */
+  function syncScopeLabel() { $('backup-create').textContent = $('backup-scope').value ? ONE_LABEL : ALL_LABEL; }
+  $('backup-scope').addEventListener('change', syncScopeLabel);
+  $('backup-scope').addEventListener('focus', () => refreshVaultCases());
   function refreshVaultCases() {
     if (refreshing) { again = true; return refreshing; }
     const run = (async () => {

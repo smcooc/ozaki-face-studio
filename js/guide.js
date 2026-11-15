@@ -13,7 +13,7 @@ export function createGuideUI({ getState, actions, saveFile }) {
       <li><strong>③ 患者さんと見比べる</strong><p>「患者説明」で、元の写真とシミュレーションを並べます。まず正面、その次に側面がおすすめ。説明メモも付けられます。</p><button type="button" class="btn" data-guide-action="explanation" data-needs-face>患者説明を開く</button></li>
       <li><strong>④ 目的に合わせて保存する</strong><p>あとでこの端末で続けるなら「端末内に保存」。別の端末へ移す・バックアップするなら「再開用JSON」か、ホームの症例台帳の下の「全症例をバックアップ」（パスワードで暗号化すると Dropbox・iCloud Drive にも置けます。パスワードを忘れると戻せません）。患者説明の画像は「患者説明」から保存できます。</p><div class="btn-row"><button type="button" class="btn" data-guide-action="save" data-needs-face>端末内に保存</button><button type="button" class="btn" data-guide-action="export" data-needs-face>再開用JSONなどを保存</button></div></li>
     </ol>
-    <details class="guide-extra"><summary>分析・iPhoneの保存先について</summary><p>「分析」では術前・シミュレーション後・変化量を確認できます。写真由来の参考計算です。手入力値は顎を動かしても変わりません。</p><button type="button" class="btn" data-guide-action="analysis" data-needs-face>分析を開く</button><p>iPhone・iPadでは、保存したファイルを「ファイル」アプリの「ダウンロード」などで確認します。保存先は端末の設定によって変わります。PNG画像を開いて共有メニューから写真アプリへ保存することもできます。</p><p>症例は端末ごとの保存です。JSONファイルを別の端末に移し、最初の画面の「保存ファイルから再開」で読み込めます。</p></details>
+    <details class="guide-extra"><summary>分析・iPhoneの保存先について</summary><p>「分析」では術前・シミュレーション後・変化量を確認できます。写真由来の参考計算です。手入力値は顎を動かしても変わりません。</p><button type="button" class="btn" data-guide-action="analysis" data-needs-face>分析を開く</button><p>iPhone・iPadでは、保存したファイルを「ファイル」アプリの「ダウンロード」などで確認します。保存先は端末の設定によって変わります。PNG画像を開いて共有メニューから写真アプリへ保存することもできます。</p><p>症例は端末ごとの保存です。iPhone・iPadでは、ホーム画面のアプリとSafariのページも保存場所が別です。別の端末へ移すときは、症例台帳の下の「バックアップする症例」で全症例か1件を選んで暗号化したファイルを作り、移した先で同じパスワードを入れて「バックアップから復元」を使います。1件ならJSONファイルを「保存ファイルから再開」で読み込むこともできます。</p><p>症例台帳の上に「最後のバックアップ」の日付が出ます。そのあとに保存した症例があれば知らせます（自動でバックアップを取ったり送ったりはしません）。</p></details>
     <section class="guide-check"><h3>院長の端末で、3つだけ確認</h3><p class="hint">おすすめの順番で1つずつ。分からないところは飛ばして構いません。回答はこの画面を開いている間だけ保持します。</p>
       <div id="guide-question" tabindex="-1"></div>
       <div class="btn-row guide-navigation"><button type="button" class="btn" id="guide-prev">前へ</button><button type="button" class="btn btn-primary" id="guide-next">次へ（未回答でも可）</button></div>
@@ -24,10 +24,11 @@ export function createGuideUI({ getState, actions, saveFile }) {
     </section>`;
   document.body.appendChild(dialog);
   const $ = id => dialog.querySelector('#' + id);
+  // 2026-11-15: 公開版（GitHub Pages）を全端末で使い始める前の確認に入れ替えた（以前は見え方・唇・画像保存の 3 問）
   const questions = [
-    { title: '1 / 3　正面・側面は見やすいですか？', help: 'おすすめ：写真を1枚取り込み、「患者説明」で正面→側面と切り替えます。見え方だけの確認で大丈夫です。', labels: ['問題なく見えた', '小さい・見づらい・表示がおかしい', 'まだ確認していない'] },
-    { title: '2 / 3　顎を動かしたとき、唇は自然ですか？', help: 'おすすめ：「口唇閉鎖を保つ」をONにし、いつもの調整を少しだけ試してください。極端に動かす必要はありません。', labels: ['おおむね自然だった', '開く・重なる・不自然になる', 'まだ確認していない'] },
-    { title: '3 / 3　説明画像を保存できましたか？', help: 'おすすめ：「患者説明」→「画像を保存」を押し、端末の「ファイル」などで画像が開くか確認します。', labels: ['保存した画像を開けた', '保存できない・保存先が分からない', 'まだ確認していない'] },
+    { title: '1 / 3　ホーム画面に追加して、アイコンから開けましたか？', help: 'おすすめ：iPhone・iPad は Safari で開き、共有 →「ホーム画面に追加」→「追加」。PC は Chrome・Edge のメニューから「アプリとしてインストール」。そのアイコンから開きます。', labels: ['アイコンから開けた', '追加できない・開けない', 'まだ確認していない'] },
+    { title: '2 / 3　カメラの自動撮影で、正面と左右の横顔を撮れましたか？', help: 'おすすめ：アイコンから開いたアプリで「カメラで撮影」→「自動撮影（正面＋左右の横顔）」。正面で止まってから、ゆっくり左右へ向きます。', labels: ['撮れて3Dができた', 'カメラが出ない・止まる・撮れない', 'まだ確認していない'] },
+    { title: '3 / 3　暗号化したバックアップを、別の端末で戻せましたか？', help: 'おすすめ：症例台帳の「全症例をバックアップ」でパスワード付きのファイルを作り、別の端末で同じパスワードを入れて「バックアップから復元」。', labels: ['別の端末で症例が出た', '戻せない・パスワードで止まる', 'まだ確認していない'] },
   ];
   let step = 0;
   const answers = [null, null, null];

@@ -1,6 +1,7 @@
 import { createCaptureUI } from './capture-ui.js';
 import { createClinicalUI } from './clinical-ui.js';
 import { createBackupUI } from './backup-ui.js';
+import { createStorageGuard } from './storage-guard.js';
 import { clinicalRecord, validateCapture, normalizeCaseNo, normalizeChartNo, faceSnapshotForSave } from './studio-data.js';
 /**
  * app.js
@@ -96,6 +97,7 @@ let explanationUI = null;
 let captureUI = null;
 let clinicalUI = null;
 let backupUI = null;
+let storageGuard = null;
 let cameraStream = null;
 let cameraFacing = 'user';
 let cameraGeneration = 0;
@@ -150,7 +152,9 @@ async function main() {
   } });
   clinicalUI = createClinicalUI({ getState: () => state, getReport: options => analysisUI.getReport(options), openAnalysis: () => analysisUI.open(), saveCase: openSaveDialog, saveFile, refreshCases: refreshCaseList });
   // 一括バックアップ（ZIP・写真込み）と保管庫向けの写真書き出し。saveCase は渡さない（復元時は保存日時を保つため backup.js 側で保存する）
-  backupUI = createBackupUI({ listCases, getCase, saveFile, refreshCases: refreshCaseList });
+  // 端末の中の症例を守る（保存を消さないよう頼む・最後のバックアップの知らせ・iPhone/iPad の Safari のページのままの注意）
+  storageGuard = createStorageGuard({ embedded: IS_EMBEDDED });
+  backupUI = createBackupUI({ listCases, getCase, saveFile, refreshCases: refreshCaseList, onBackup: (info) => storageGuard.recordBackup(info) });
   $('nav-capture').onclick = () => captureUI.open();
   $('btn-extra-photos-home').onclick = () => captureUI.open();
   $('nav-analysis').onclick = () => analysisUI.open();
@@ -2251,6 +2255,7 @@ async function refreshCaseList() {
   const list = $('case-list');
   $('cases-card').hidden = false;
   const total = cases.length;
+  storageGuard?.refresh(cases).catch((e) => console.error(e));   // 絞り込む前の全症例で、最後のバックアップのあとの保存を数える
   if (clinicalUI) cases = clinicalUI.filterCases(cases);
   if ($('case-count')) $('case-count').textContent = `${cases.length}件を表示（保存済み ${total}件）`;
   list.innerHTML = '';

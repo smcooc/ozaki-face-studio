@@ -49,9 +49,9 @@
     navigator.serviceWorker.register(new URL('sw.js', root), { updateViaCache: 'none' })
       .then(async () => {
         await navigator.serviceWorker.ready;
-        status.textContent = 'この画面のオフライン準備ができました。ホーム画面のアイコンから初めて開くときは、通信とログインを確認してください。';
+        status.textContent = 'この画面のオフライン準備ができました。ホーム画面のアイコンから初めて開くときは、通信を確認してください。';
       }).catch(() => {
-        status.textContent = 'オフライン準備が完了していません。通信とログインを確認し、再読み込みしてください。';
+        status.textContent = 'オフライン準備が完了していません。通信を確認し、再読み込みしてください。';
       });
   }
 })();

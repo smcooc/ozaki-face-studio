@@ -1,0 +1,184 @@
+/**
+ * storage-guard.js — 端末の中の症例を守る（2026-11-15、担当 Claude、版 2026-11-15.1）。
+ *
+ * 症例は端末のブラウザの中（IndexedDB）にだけある（自動同期・外部送信はしない方針）。ブラウザは、空き容量が少ないときや、
+ * iPhone・iPad の Safari のページのまましばらく開かないときに、その保存を消すことがある。そこで次の 3 つを行う。
+ *  ① 症例が 1 件以上あれば、ブラウザに「この保存を消さないで」と頼む（navigator.storage.persist。許可するかはブラウザが決める）。
+ *  ② 最後の全症例バックアップの日時・件数・暗号化の有無を端末に覚え（localStorage。症例の中身・氏名は入れない）、
+ *     そのあとに保存した症例があれば台帳で知らせる。14 日以上たっていれば強めに知らせる。
+ *     自動でバックアップを取ったり、どこかへ送ったりはしない。
+ *  ③ iPhone・iPad の Safari などのページのまま（ホーム画面のアプリでない）なら、ホーム画面に追加するよう知らせる。
+ *     ホーム画面のアプリとページは保存場所が別なので、移し方（バックアップ → 復元）も書く。Artifact（チャットの中）では出さない。
+ * 判定の部品（backupReminder・needsHomeScreen など）は DOM を使わない関数にして、単体検査で確かめる。
+ *
+ * 使い方（app.js）:
+ *   const guard = createStorageGuard({ embedded: IS_EMBEDDED });
+ *   guard.refresh(全症例の一覧)   … 台帳を描き直すたびに（絞り込み前の一覧を渡す）
+ *   guard.recordBackup({ count, encrypted })   … 全症例のバックアップをすべて保存し終えたとき（backup-ui の onBackup）
+ */
+export const LAST_BACKUP_KEY = 'ozaki-sim-last-backup';
+/** この日数以上バックアップを取っていなければ強めに知らせる（院長の診療は週単位なので 2 週間を目安にした）。 */
+export const REMIND_DAYS = 14;
+const DAY = 86400000;
+const finite = Number.isFinite;
+
+function storageOf(storage) {
+  if (storage !== undefined) return storage;
+  try { return globalThis.localStorage ?? null; } catch { return null; }   // サンドボックスの画面では参照だけで例外になることがある
+}
+
+/** 最後の全症例バックアップの記録。無い・壊れているときは null。 */
+export function readLastBackup(storage) {
+  const s = storageOf(storage);
+  if (!s) return null;
+  try {
+    const v = JSON.parse(s.getItem(LAST_BACKUP_KEY) || 'null');
+    if (!v || !finite(v.at) || v.at <= 0) return null;
+    return { at: Math.round(v.at), count: finite(v.count) && v.count >= 0 ? Math.round(v.count) : 0, encrypted: v.encrypted === true };
+  } catch { return null; }
+}
+
+/** 全症例のバックアップを保存し終えたことを覚える。覚えた値を返す（端末に書けなくても値は返す）。 */
+export function recordBackup({ at = Date.now(), count = 0, encrypted = false } = {}, storage) {
+  if (!finite(at) || at <= 0) return null;
+  const value = { at: Math.round(at), count: finite(count) && count > 0 ? Math.round(count) : 0, encrypted: encrypted === true };
+  try { storageOf(storage)?.setItem(LAST_BACKUP_KEY, JSON.stringify(value)); } catch { /* プライベートブラウズなどでは覚えられない */ }
+  return value;
+}
+
+/** 端末の暦の日付で何日前か（0＝今日）。時計が戻っていても負にしない。 */
+export function daysBetween(from, to) {
+  const start = (ms) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+  return Math.max(0, Math.round((start(to) - start(from)) / DAY));
+}
+export const dateText = (ms) => { const d = new Date(ms); return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`; };
+const agoText = (days) => (days === 0 ? '今日' : days === 1 ? '昨日' : `${days}日前`);
+
+/**
+ * 台帳に出す、バックアップの知らせ。
+ * cases は台帳の全症例（savedAt を使う）。last は readLastBackup の値。
+ * level: 'empty'（症例なし。出さない）・'never'（この端末で一度も取っていない）・'ok'（そのあとの保存なし）・
+ *        'pending'（そのあとに保存した症例あり）・'stale'（そのあとの保存があり、remindDays 日以上たった）
+ */
+export function backupReminder({ cases = [], last = null, now = Date.now(), remindDays = REMIND_DAYS } = {}) {
+  const list = Array.isArray(cases) ? cases : [];
+  if (!list.length) return { level: 'empty', unsaved: 0, days: null, text: '' };
+  if (!last) {
+    return { level: 'never', unsaved: list.length, days: null,
+      text: `この端末では、まだ全症例のバックアップを取っていません（症例 ${list.length}件）。端末の故障・紛失や、ブラウザの保存が消えたときに備えて、暗号化したバックアップを取ってください。` };
+  }
+  // 復元した症例は元の保存日時のままなので、最後のバックアップより前の日時なら「バックアップ済み」と数える
+  const unsaved = list.filter((c) => !(finite(c?.savedAt) && c.savedAt <= last.at)).length;
+  const days = daysBetween(last.at, now), when = `${dateText(last.at)}・${agoText(days)}`;
+  if (!unsaved) {
+    return { level: 'ok', unsaved, days,
+      text: `最後のバックアップ：${when}（${last.count}件${last.encrypted ? '・暗号化' : ''}）。そのあとに保存した症例はありません。` };
+  }
+  if (days >= remindDays) {
+    return { level: 'stale', unsaved, days,
+      text: `最後のバックアップ（${when}）のあとに保存した症例が ${unsaved}件あります。${remindDays}日以上たっているので、バックアップを取ってください。` };
+  }
+  return { level: 'pending', unsaved, days, text: `最後のバックアップ（${when}）のあとに保存した症例が ${unsaved}件あります。` };
+}
+
+/** iPhone・iPad（iPadOS 13 以降の Safari は Mac と名乗るので、タッチ点の数で見分ける）。 */
+export function isAppleMobile({ userAgent = '', maxTouchPoints = 0 } = {}) {
+  if (/iPhone|iPad|iPod/i.test(userAgent)) return true;
+  return /Macintosh/i.test(userAgent) && maxTouchPoints > 1;
+}
+/** ホーム画面のアイコンから開いたアプリか（iOS の navigator.standalone、ほかは display-mode）。 */
+export const isHomeScreenApp = ({ standalone = false, displayMode = false } = {}) => standalone === true || displayMode === true;
+/** ホーム画面に追加するよう知らせるか。チャットの中（Artifact）はホーム画面に追加できないので出さない。 */
+export const needsHomeScreen = (env = {}) => !env.embedded && isAppleMobile(env) && !isHomeScreenApp(env);
+
+export function currentEnv(embedded = false) {
+  const nav = globalThis.navigator || {};
+  let displayMode = false;
+  try { displayMode = ['standalone', 'fullscreen', 'minimal-ui'].some((m) => globalThis.matchMedia?.(`(display-mode: ${m})`)?.matches); } catch { displayMode = false; }
+  return { embedded: !!embedded, userAgent: String(nav.userAgent || ''), maxTouchPoints: Number(nav.maxTouchPoints) || 0, standalone: nav.standalone === true, displayMode };
+}
+
+/** ブラウザに「この保存を消さないで」と頼む。'already' | 'granted' | 'denied' | 'unsupported' */
+export async function requestPersistence(manager = globalThis.navigator?.storage) {
+  if (!manager || typeof manager.persist !== 'function') return 'unsupported';
+  try {
+    if (typeof manager.persisted === 'function' && await manager.persisted()) return 'already';
+    return (await manager.persist()) ? 'granted' : 'denied';
+  } catch { return 'unsupported'; }
+}
+export function persistenceText(result) {
+  if (result === 'already' || result === 'granted') return 'この端末のブラウザに、保存を消さないよう頼み、許可されています（空き容量が少なくなっても消されにくくなります）。';
+  if (result === 'denied') return '保存を消さないようにする許可は、まだブラウザから出ていません（使い方に応じてブラウザが決めます。ホーム画面に追加すると出やすくなります）。定期的にバックアップを取ってください。';
+  return 'このブラウザは「保存を消さない」設定に対応していません。定期的にバックアップを取ってください。';
+}
+
+const sizeText = (bytes) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}GB` : `${Math.max(0.1, bytes / 1048576).toFixed(1)}MB`);
+/** 使っている量の目安。estimate が無い・数でないときは ''。 */
+export function usageText(estimate) {
+  if (!estimate || !finite(estimate.usage) || estimate.usage < 0) return '';
+  const quota = finite(estimate.quota) && estimate.quota > 0 ? `（ブラウザが認める上限の目安 ${sizeText(estimate.quota)}）` : '';
+  return `この端末でアプリが使っている量：約 ${sizeText(estimate.usage)}${quota}。アプリ本体の分も含みます。`;
+}
+
+export function createStorageGuard({ embedded = false, storage, manager = globalThis.navigator?.storage, env = currentEnv(embedded), now = () => Date.now() } = {}) {
+  const card = document.getElementById('cases-card');
+  if (!card) throw new Error('症例台帳が見つかりません。');
+  const box = document.createElement('div');
+  box.className = 'storage-guard'; box.id = 'storage-guard';
+  box.innerHTML = `<p id="backup-reminder" class="storage-line" role="status" aria-live="polite" hidden></p>
+    <div class="btn-row"><button type="button" id="btn-go-backup" class="btn btn-sm" hidden>バックアップへ</button></div>
+    <p id="storage-persist" class="hint" hidden></p>
+    <p id="storage-usage" class="hint" hidden></p>`;
+  const anchor = card.querySelector(':scope > p.hint');
+  if (anchor) anchor.after(box); else card.prepend(box);
+  const $ = (id) => box.querySelector(`#${id}`);
+  $('btn-go-backup').addEventListener('click', () => {
+    document.querySelector('.backup-tools')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    if (document.getElementById('backup-encrypt')?.checked) document.getElementById('backup-pass')?.focus({ preventScroll: true });
+  });
+
+  let notice = null;
+  if (needsHomeScreen(env)) {
+    notice = document.createElement('section');
+    notice.className = 'card home-screen-notice'; notice.id = 'home-screen-notice';
+    notice.innerHTML = `<h2>ホーム画面に追加して使ってください</h2>
+      <p>いまは Safari などのページで開いています。このまま使うと、しばらく開かない間に、保存した症例が消えることがあります。</p>
+      <p><strong>共有ボタン →「ホーム画面に追加」→「追加」</strong>のあと、ホーム画面のアイコンから開いてください。</p>
+      <p class="hint">ホーム画面のアプリと、このページは保存場所が別です。このページで保存した症例は、症例台帳の「全症例をバックアップ」で保存し、アイコンから開いたアプリの「バックアップから復元」で移せます。</p>
+      <div class="btn-row"><button type="button" class="btn btn-sm btn-ghost" id="btn-home-screen-later">今は閉じる</button></div>`;
+    (document.querySelector('.home-main') || document.body).prepend(notice);
+    notice.querySelector('#btn-home-screen-later').addEventListener('click', () => { notice.hidden = true; });
+  }
+
+  let memory = null, lastCases = [], persisting = null;
+  const lastBackup = () => memory || readLastBackup(storage);
+  /** 症例が 1 件以上になったら、この画面を開いている間に 1 回だけ頼む。 */
+  function ensurePersistence() {
+    persisting ||= requestPersistence(manager).then((result) => {
+      $('storage-persist').textContent = persistenceText(result); $('storage-persist').hidden = false;
+      $('storage-persist').dataset.result = result;
+      return result;
+    });
+    return persisting;
+  }
+  async function showUsage() {
+    let text = '';
+    try { if (typeof manager?.estimate === 'function') text = usageText(await manager.estimate()); } catch { text = ''; }
+    $('storage-usage').textContent = text; $('storage-usage').hidden = !text;
+  }
+  async function refresh(cases = lastCases) {
+    lastCases = Array.isArray(cases) ? cases : [];
+    const r = backupReminder({ cases: lastCases, last: lastBackup(), now: now() });
+    const line = $('backup-reminder');
+    line.textContent = r.text; line.dataset.level = r.level; line.hidden = r.level === 'empty';
+    $('btn-go-backup').hidden = !['never', 'pending', 'stale'].includes(r.level);
+    if (lastCases.length) await ensurePersistence();
+    await showUsage();
+    return r;
+  }
+  function recordBackupDone(info = {}) {
+    memory = recordBackup({ ...info, at: finite(info.at) ? info.at : now() }, storage) || memory;
+    return refresh();
+  }
+  return { refresh, recordBackup: recordBackupDone, ensurePersistence, homeScreenNotice: notice };
+}
