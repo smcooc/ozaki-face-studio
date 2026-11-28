@@ -107,6 +107,17 @@ export async function isEncryptedBackup(blob) {
   return dec.decode(new Uint8Array(await blob.slice(0, 8).arrayBuffer())) === ENCRYPTED_MAGIC;
 }
 
+/** 復元の入口。拡張子が .ozbk なら暗号の印も必須。元の拡張子が失われても印があれば復号する。 */
+export async function needsDecryption(file) {
+  if (await isEncryptedBackup(file)) return true;
+  if (String(file?.name || '').toLowerCase().endsWith(ENCRYPTED_EXT)) {
+    const error = new Error('この .ozbk には暗号化の印（OZBKENC1）がありません。元の暗号化バックアップを選び直してください。');
+    error.code = 'corrupted';
+    throw error;
+  }
+  return false;
+}
+
 /** 見出しを読んで確かめる。返り値の headerBytes は AAD に使う元のバイト列。 */
 export async function readEncryptedHeader(blob) {
   if (!(await isEncryptedBackup(blob))) throw new Error('暗号化したバックアップ（.ozbk）ではありません。');

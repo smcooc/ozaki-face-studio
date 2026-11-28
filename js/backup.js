@@ -114,7 +114,7 @@ export function estimateBackup(records, { partBytes = PART_BYTES } = {}) {
 }
 
 /**
- * `createBackup({ records, onProgress, partBytes })` → `{ parts: [ZIP Blob], count, failed, originals, createdAt }`。
+ * `createBackup({ records, onProgress, partBytes })` → `{ parts: [ZIP Blob], count, keys, failed, originals, createdAt }`。
  * records は getCase の完全レコードの配列。1 件が変換できなくても残りを続け、index.json の `failed` と onProgress に理由を残す。
  * 1 個の ZIP が partBytes（既定 1.5GB、検査では小さい値を渡す）を超える前に次の part に分ける（1 症例は分けない）。
  * onProgress({ phase:'case', done, total, name, failed, part }) と、part ごとに onProgress({ phase:'zip', part, parts, done, total, failed })。
@@ -164,7 +164,9 @@ export async function createBackup({ records, onProgress = null, now = new Date(
     zips.push(await createZip([{ name: BACKUP_INDEX, data: JSON.stringify(index, null, 2) }, ...p.entries], { date: now }));
     p.entries.length = 0;   // 症例 JSON の Blob は ZIP の Blob が持つので、ここでは参照を手放す
   }
-  return { parts: zips, count, failed, originals, createdAt: now.toISOString() };
+  // 目次に載った行だけを数える。旧版の症例にもここではすでに決まった症例IDがある。
+  const keys = parts.flatMap((p) => p.cases.map((c) => duplicateKey({ clinical: c, savedAt: c.savedAt })));
+  return { parts: zips, count, keys, failed, originals, createdAt: now.toISOString() };
 }
 
 /** index.json を読む（無ければ null、形式違いは例外。中身が壊れて読めなければ failed に入れて null）。 */

@@ -4,8 +4,8 @@
  * 症例は端末のブラウザの中（IndexedDB）にだけある（自動同期・外部送信はしない方針）。ブラウザは、空き容量が少ないときや、
  * iPhone・iPad の Safari のページのまましばらく開かないときに、その保存を消すことがある。そこで次の 3 つを行う。
  *  ① 症例が 1 件以上あれば、ブラウザに「この保存を消さないで」と頼む（navigator.storage.persist。許可するかはブラウザが決める）。
- *  ② 最後の全症例バックアップの日時・件数・暗号化の有無を端末に覚え（localStorage。症例の中身・氏名は入れない）、
- *     そのあとに保存した症例があれば台帳で知らせる。14 日以上たっていれば強めに知らせる。
+ *  ② 最後の全症例バックアップの日時・件数・暗号化の有無・収録した症例のキーを端末に覚え、
+ *     今の台帳にあって収録されていない症例を知らせる。14 日以上たっていれば強めに知らせる。
  *     自動でバックアップを取ったり、どこかへ送ったりはしない。
  *  ③ iPhone・iPad の Safari などのページのまま（ホーム画面のアプリでない）なら、ホーム画面に追加するよう知らせる。
  *     ホーム画面のアプリとページは保存場所が別なので、移し方（バックアップ → 復元）も書く。Artifact（チャットの中）では出さない。
@@ -14,8 +14,10 @@
  * 使い方（app.js）:
  *   const guard = createStorageGuard({ embedded: IS_EMBEDDED });
  *   guard.refresh(全症例の一覧)   … 台帳を描き直すたびに（絞り込み前の一覧を渡す）
- *   guard.recordBackup({ count, encrypted })   … 全症例のバックアップをすべて保存し終えたとき（backup-ui の onBackup）
+ *   guard.recordBackup({ count, encrypted, keys })   … 全症例のすべての保存を確認したとき
  */
+import { duplicateKey, legacyCaseUid } from './backup.js';
+
 export const LAST_BACKUP_KEY = 'ozaki-sim-last-backup';
 /** この日数以上バックアップを取っていなければ強めに知らせる（院長の診療は週単位なので 2 週間を目安にした）。 */
 export const REMIND_DAYS = 14;
@@ -34,15 +36,26 @@ export function readLastBackup(storage) {
   try {
     const v = JSON.parse(s.getItem(LAST_BACKUP_KEY) || 'null');
     if (!v || !finite(v.at) || v.at <= 0) return null;
-    return { at: Math.round(v.at), count: finite(v.count) && v.count >= 0 ? Math.round(v.count) : 0, encrypted: v.encrypted === true };
+    return backupRecord(v);
   } catch { return null; }
 }
 
-/** 全症例のバックアップを保存し終えたことを覚える。覚えた値を返す（端末に書けなくても値は返す）。 */
-export function recordBackup({ at = Date.now(), count = 0, encrypted = false } = {}, storage) {
-  if (!finite(at) || at <= 0) return null;
+function backupRecord({ at, count, encrypted, keys }) {
   const value = { at: Math.round(at), count: finite(count) && count > 0 ? Math.round(count) : 0, encrypted: encrypted === true };
-  try { storageOf(storage)?.setItem(LAST_BACKUP_KEY, JSON.stringify(value)); } catch { /* プライベートブラウズなどでは覚えられない */ }
+  // 旧版の重複照合用の legacy|ラベル|日時 は保存しない。収録した症例IDのキーだけを一度ずつ持つ。
+  if (Array.isArray(keys)) value.keys = [...new Set(keys.filter((k) => typeof k === 'string' && k.startsWith('uid|')))];
+  return value;
+}
+
+/** 全症例の保存確認を覚える。容量不足なら日時・件数だけを残し、次に開いたときは全件を未確認とする。 */
+export function recordBackup({ at = Date.now(), count = 0, encrypted = false, keys } = {}, storage) {
+  if (!finite(at) || at <= 0) return null;
+  const value = backupRecord({ at, count, encrypted, keys });
+  const s = storageOf(storage);
+  try { s?.setItem(LAST_BACKUP_KEY, JSON.stringify(value)); }
+  catch {
+    try { s?.setItem(LAST_BACKUP_KEY, JSON.stringify(backupRecord({ at, count, encrypted }))); } catch { /* この画面の間は全キーを保持する */ }
+  }
   return value;
 }
 
@@ -56,7 +69,7 @@ const agoText = (days) => (days === 0 ? '今日' : days === 1 ? '昨日' : `${da
 
 /**
  * 台帳に出す、バックアップの知らせ。
- * cases は台帳の全症例（savedAt を使う）。last は readLastBackup の値。
+ * cases は台帳の全症例。last は readLastBackup の値。旧形式には収録の内訳がない。
  * level: 'empty'（症例なし。出さない）・'never'（この端末で一度も取っていない）・'ok'（そのあとの保存なし）・
  *        'pending'（そのあとに保存した症例あり）・'stale'（そのあとの保存があり、remindDays 日以上たった）
  */
@@ -67,18 +80,24 @@ export function backupReminder({ cases = [], last = null, now = Date.now(), remi
     return { level: 'never', unsaved: list.length, days: null,
       text: `この端末では、まだ全症例のバックアップを取っていません（症例 ${list.length}件）。端末の故障・紛失や、ブラウザの保存が消えたときに備えて、暗号化したバックアップを取ってください。` };
   }
-  // 復元した症例は元の保存日時のままなので、最後のバックアップより前の日時なら「バックアップ済み」と数える
-  const unsaved = list.filter((c) => !(finite(c?.savedAt) && c.savedAt <= last.at)).length;
   const days = daysBetween(last.at, now), when = `${dateText(last.at)}・${agoText(days)}`;
+  if (!Array.isArray(last.keys)) {
+    return { level: days >= remindDays ? 'stale' : 'pending', unsaved: list.length, days,
+      text: `最後のバックアップ：${when}（${last.count}件${last.encrypted ? '・暗号化' : ''}）。収録の内訳がなく、現在の ${list.length}件は未確認です。全症例のバックアップを取ってください。` };
+  }
+  const included = new Set(last.keys);
+  const unsaved = list.filter((c) => !included.has(duplicateKey({
+    clinical: { caseUid: c?.clinical?.caseUid || legacyCaseUid(c) }, savedAt: c?.savedAt,
+  }))).length;
   if (!unsaved) {
     return { level: 'ok', unsaved, days,
-      text: `最後のバックアップ：${when}（${last.count}件${last.encrypted ? '・暗号化' : ''}）。そのあとに保存した症例はありません。` };
+      text: `最後のバックアップ：${when}（${last.count}件${last.encrypted ? '・暗号化' : ''}）。現在の台帳の全症例が含まれています。` };
   }
   if (days >= remindDays) {
     return { level: 'stale', unsaved, days,
-      text: `最後のバックアップ（${when}）のあとに保存した症例が ${unsaved}件あります。${remindDays}日以上たっているので、バックアップを取ってください。` };
+      text: `最後のバックアップ（${when}）に含まれていない症例が ${unsaved}件あります。${remindDays}日以上たっているので、バックアップを取ってください。` };
   }
-  return { level: 'pending', unsaved, days, text: `最後のバックアップ（${when}）のあとに保存した症例が ${unsaved}件あります。` };
+  return { level: 'pending', unsaved, days, text: `最後のバックアップ（${when}）に含まれていない症例が ${unsaved}件あります。` };
 }
 
 /** iPhone・iPad（iPadOS 13 以降の Safari は Mac と名乗るので、タッチ点の数で見分ける）。 */

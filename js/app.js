@@ -154,7 +154,10 @@ async function main() {
   // 一括バックアップ（ZIP・写真込み）と保管庫向けの写真書き出し。saveCase は渡さない（復元時は保存日時を保つため backup.js 側で保存する）
   // 端末の中の症例を守る（保存を消さないよう頼む・最後のバックアップの知らせ・iPhone/iPad の Safari のページのままの注意）
   storageGuard = createStorageGuard({ embedded: IS_EMBEDDED });
-  backupUI = createBackupUI({ listCases, getCase, saveFile, refreshCases: refreshCaseList, onBackup: (info) => storageGuard.recordBackup(info) });
+  backupUI = createBackupUI({ listCases, getCase, saveFile, refreshCases: refreshCaseList, onBackup: async (info) => {
+    await storageGuard.recordBackup(info);
+    await refreshCaseList();   // 作成・保存確認の間に別の画面で増えた症例も数える
+  } });
   $('nav-capture').onclick = () => captureUI.open();
   $('btn-extra-photos-home').onclick = () => captureUI.open();
   $('nav-analysis').onclick = () => analysisUI.open();
@@ -1641,7 +1644,7 @@ async function exportComparison() {
  * ファイルを端末に保存する。
  * claude.ai の Artifact 内では専用の保存機能（downloads）を使い、通常のブラウザでは <a download>。
  */
-async function saveFile(filename, data) {
+async function saveFile(filename, data, { distinguishStart = false } = {}) {
   const dl = window.claude && typeof window.claude.use === 'function'
     ? await window.claude.use('downloads').catch(() => null)
     : null;
@@ -1666,7 +1669,7 @@ async function saveFile(filename, data) {
   a.remove();
   // 大きな ZIP（バックアップ）を iPhone で保存する確認に時間がかかっても失敗しないよう、URL は 2 分保つ
   setTimeout(() => URL.revokeObjectURL(url), 120000);
-  return 'saved';
+  return distinguishStart ? 'started' : 'saved';
 }
 
 // ---------------------------------------------------------------------------
