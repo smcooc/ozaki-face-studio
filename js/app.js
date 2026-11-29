@@ -2210,6 +2210,8 @@ async function doSaveCase() {
     $('save-status').textContent = [!caseNo.ok && `症例番号: ${caseNo.reason}`, !chartNo.ok && `院内番号: ${chartNo.reason}`].filter(Boolean).join(' ／ ');
     return;
   }
+  // 直前の入力の案内（形式違い）を消してから保存する。iPad では保存に数秒かかり、古い案内が出たままだと保存できていないように見えた（2026-11-29）
+  $('save-status').textContent = '保存しています…';
   const label = $('case-label').value.trim() || `症例 ${new Date().toLocaleString('ja-JP')}`;
   state.caseLabel = label;
   state.clinical = clinicalRecord({ ...state.clinical, caseNo: caseNo.value, chartNo: chartNo.value });

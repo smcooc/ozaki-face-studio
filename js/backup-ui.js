@@ -92,7 +92,7 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     if (batch?.record) batch.states.forEach((state, i) => {
       if (state !== 'started') return;
       const btn = document.createElement('button');
-      btn.type = 'button'; btn.className = 'btn btn-sm'; btn.dataset.confirmPart = String(i + 1);
+      btn.type = 'button'; btn.className = 'btn btn-sm btn-primary'; btn.dataset.confirmPart = String(i + 1);
       const file = document.createElement('span');
       file.className = 'hint'; file.textContent = batch.names[i];
       btn.textContent = batch.names.length === 1 ? '保存を確認した' : `part${i + 1} の保存を確認した`;
