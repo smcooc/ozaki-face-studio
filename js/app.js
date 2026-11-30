@@ -153,7 +153,7 @@ async function main() {
   clinicalUI = createClinicalUI({ getState: () => state, getReport: options => analysisUI.getReport(options), openAnalysis: () => analysisUI.open(), saveCase: openSaveDialog, saveFile, refreshCases: refreshCaseList });
   // 一括バックアップ（ZIP・写真込み）と保管庫向けの写真書き出し。saveCase は渡さない（復元時は保存日時を保つため backup.js 側で保存する）
   // 端末の中の症例を守る（保存を消さないよう頼む・最後のバックアップの知らせ・iPhone/iPad の Safari のページのままの注意）
-  storageGuard = createStorageGuard({ embedded: IS_EMBEDDED });
+  storageGuard = createStorageGuard({ embedded: IS_EMBEDDED, refreshCases: refreshCaseList });
   backupUI = createBackupUI({ listCases, getCase, saveFile, refreshCases: refreshCaseList, onBackup: async (info) => {
     await storageGuard.recordBackup(info);
     await refreshCaseList();   // 作成・保存確認の間に別の画面で増えた症例も数える
@@ -2197,7 +2197,8 @@ function openSaveDialog() {
   $('chart-no').value = state.clinical?.chartNo || '';
   $('save-status').textContent = '';
   $('save-dialog').showModal();
-  setTimeout(() => $(state.clinical?.caseNo ? 'case-label' : 'case-no').focus(), 50);
+  // 開いたときに一度だけ入力欄へ移す（後から動かさない。2026-12-01 点検 12）。症例番号が入っていれば症例名から
+  $(state.clinical?.caseNo ? 'case-label' : 'case-no').focus();
 }
 
 const toBlob = (canvas, type = 'image/jpeg', q = 0.9) => new Promise((r) => canvas.toBlob(r, type, q));

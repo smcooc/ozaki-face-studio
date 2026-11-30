@@ -24,7 +24,11 @@ import { PART_BYTES, createBackup, estimateBackup, restoreBackup, saveRestoredCa
 import { encryptBackup, decryptBackup, needsDecryption, passwordProblem, ENCRYPTED_EXT, MIN_PASSWORD } from './backup-crypto.js';
 import { createVaultHandoff, vaultHandoffFileName } from './vault-handoff.js';
 
-const stamp = () => { const d = new Date(); const z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`; };
+function stamp() {
+  const d = new Date(), z = (n) => String(n).padStart(2, '0');
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(6)), (n) => n.toString(16).padStart(2, '0')).join('');
+  return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}-${id}`;
+}
 const TRANSFER_HINT = '別の端末へ移すときは、保存した ZIP を AirDrop・USB メモリ・院内で許可された経路で運び、移した先で「バックアップから復元」を使ってください。クラウド同期や外部送信は行いません。暗号化していない ZIP は Dropbox・OneDrive・デスクトップに置かないでください。';
 const ENCRYPTED_HINT = `暗号化したファイル（${ENCRYPTED_EXT}）は Dropbox・iCloud Drive・AirDrop などで運べます。移した先で同じパスワードを入れてから「バックアップから復元」を使ってください。アプリが自動でクラウドへ送ることはありません。`;
 const MASKED = 'type="text" class="masked-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"';

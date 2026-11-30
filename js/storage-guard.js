@@ -4,7 +4,7 @@
  * 症例は端末のブラウザの中（IndexedDB）にだけある（自動同期・外部送信はしない方針）。ブラウザは、空き容量が少ないときや、
  * iPhone・iPad の Safari のページのまましばらく開かないときに、その保存を消すことがある。そこで次の 3 つを行う。
  *  ① 症例が 1 件以上あれば、ブラウザに「この保存を消さないで」と頼む（navigator.storage.persist。許可するかはブラウザが決める）。
- *  ② 最後の全症例バックアップの日時・件数・暗号化の有無・収録した症例のキーを端末に覚え、
+ *  ② 最後の暗号化した全症例バックアップの日時・件数・暗号化の有無・収録した症例のキーを端末に覚え、
  *     今の台帳にあって収録されていない症例を知らせる。前の日までに保存した症例が入っていなければ強めに知らせる（院長の決まり：撮影した日ごとに取る）。
  *     自動でバックアップを取ったり、どこかへ送ったりはしない。
  *  ③ iPhone・iPad の Safari などのページのまま（ホーム画面のアプリでない）なら、ホーム画面に追加するよう知らせる。
@@ -12,7 +12,7 @@
  * 判定の部品（backupReminder・needsHomeScreen など）は DOM を使わない関数にして、単体検査で確かめる。
  *
  * 使い方（app.js）:
- *   const guard = createStorageGuard({ embedded: IS_EMBEDDED });
+ *   const guard = createStorageGuard({ embedded: IS_EMBEDDED, refreshCases: refreshCaseList });
  *   guard.refresh(全症例の一覧)   … 台帳を描き直すたびに（絞り込み前の一覧を渡す）
  *   guard.recordBackup({ count, encrypted, keys })   … 全症例のすべての保存を確認したとき
  */
@@ -25,6 +25,7 @@ export const LAST_BACKUP_KEY = 'ozaki-sim-last-backup';
  * まだ入っていなければ強め）にした。以前は 14（最後のバックアップから 2 週間）。
  */
 export const REMIND_DAYS = 1;
+const PLAIN_EXPORT_KEY = 'ozaki-sim-last-plain-export';
 const DAY = 86400000;
 const finite = Number.isFinite;
 
@@ -33,13 +34,14 @@ function storageOf(storage) {
   try { return globalThis.localStorage ?? null; } catch { return null; }   // サンドボックスの画面では参照だけで例外になることがある
 }
 
-/** 最後の全症例バックアップの記録。無い・壊れているときは null。 */
+/** 日次の記録を読む。旧版の平文記録は判定時に除き、暗号化記録の日時異常は画面に知らせる。 */
 export function readLastBackup(storage) {
   const s = storageOf(storage);
   if (!s) return null;
   try {
     const v = JSON.parse(s.getItem(LAST_BACKUP_KEY) || 'null');
-    if (!v || !finite(v.at) || v.at <= 0) return null;
+    if (!v) return null;
+    if (!finite(v.at) || v.at <= 0) return v.encrypted === true ? { encrypted: true, at: null } : null;
     return backupRecord(v);
   } catch { return null; }
 }
@@ -51,16 +53,26 @@ function backupRecord({ at, count, encrypted, keys }) {
   return value;
 }
 
-/** 全症例の保存確認を覚える。容量不足なら日時・件数だけを残し、次に開いたときは全件を未確認とする。 */
-export function recordBackup({ at = Date.now(), count = 0, encrypted = false, keys } = {}, storage) {
-  if (!finite(at) || at <= 0) return null;
+function writeBackupRecord({ at = Date.now(), count = 0, encrypted = false, keys } = {}, storage) {
+  if (!finite(at) || at <= 0) return { record: null };
   const value = backupRecord({ at, count, encrypted, keys });
   const s = storageOf(storage);
-  try { s?.setItem(LAST_BACKUP_KEY, JSON.stringify(value)); }
+  const key = value.encrypted ? LAST_BACKUP_KEY : PLAIN_EXPORT_KEY;
+  if (!s) return { record: value, fallback: { stored: null } };
+  try { s.setItem(key, JSON.stringify(value)); }
   catch {
-    try { s?.setItem(LAST_BACKUP_KEY, JSON.stringify(backupRecord({ at, count, encrypted }))); } catch { /* この画面の間は全キーを保持する */ }
+    const compact = JSON.stringify(backupRecord({ at, count, encrypted }));
+    let stored = null;
+    try { stored = s.getItem(key); } catch { /* 保存先を読み出せない場合 */ }
+    try { s.setItem(key, compact); stored = compact; } catch { /* この画面の間は全キーを保持する */ }
+    return { record: value, fallback: { stored } };
   }
-  return value;
+  return { record: value };
+}
+
+/** 全症例の保存確認を覚える。容量不足なら日時・件数だけを残し、次に開いたときは全件を未確認とする。 */
+export function recordBackup(info, storage) {
+  return writeBackupRecord(info, storage).record;
 }
 
 /** 端末の暦の日付で何日前か（0＝今日）。時計が戻っていても負にしない。 */
@@ -81,26 +93,35 @@ const agoText = (days) => (days === 0 ? '今日' : days === 1 ? '昨日' : `${da
 export function backupReminder({ cases = [], last = null, now = Date.now(), remindDays = REMIND_DAYS } = {}) {
   const list = Array.isArray(cases) ? cases : [];
   if (!list.length) return { level: 'empty', unsaved: 0, days: null, text: '' };
+  // 旧版は平文 ZIP の履歴も同じ場所に書いていた。暗号化を確認できる記録だけを使う。
+  if (last?.encrypted !== true) last = null;
+  const validTime = (ms) => finite(ms) && ms > 0 && ms <= now && finite(new Date(ms).getTime());
+  const included = new Set(last?.keys);
+  let unsaved = 0, oldest = Infinity, invalid = !!last && !validTime(last.at);
+  for (const c of list) {
+    if (!validTime(c?.savedAt)) invalid = true;
+    if (included.size && included.has(duplicateKey({
+      clinical: { caseUid: c?.clinical?.caseUid || legacyCaseUid(c) }, savedAt: c?.savedAt,
+    }))) continue;
+    unsaved++;
+    if (c?.savedAt < oldest) oldest = c.savedAt;
+  }
+  if (invalid) return { level: 'stale', unsaved, days: null,
+    text: '保存日時を確認してください。症例またはバックアップに、未来の日時や読み取れない日時があります。端末の時計と台帳を確認してください。' };
   if (!last) {
-    return { level: 'never', unsaved: list.length, days: null,
-      text: `この端末では、まだ全症例のバックアップを取っていません（症例 ${list.length}件）。端末の故障・紛失や、ブラウザの保存が消えたときに備えて、暗号化したバックアップを取ってください。` };
+    return { level: 'never', unsaved, days: null,
+      text: `この端末では、暗号化した全症例のバックアップの保存をまだ確認していません（症例 ${list.length}件）。端末の故障・紛失や、ブラウザの保存が消えたときに備えて、暗号化したバックアップを取ってください。` };
   }
   const days = daysBetween(last.at, now), when = `${dateText(last.at)}・${agoText(days)}`;
   if (!Array.isArray(last.keys)) {
-    return { level: days >= remindDays ? 'stale' : 'pending', unsaved: list.length, days,
-      text: `最後のバックアップ：${when}（${last.count}件${last.encrypted ? '・暗号化' : ''}）。収録の内訳がなく、現在の ${list.length}件は未確認です。全症例のバックアップを取ってください。` };
+    return { level: days >= remindDays || daysBetween(oldest, now) >= remindDays ? 'stale' : 'pending', unsaved, days,
+      text: `最後のバックアップ：${when}（${last.count}件・暗号化）。収録の内訳がなく、現在の ${list.length}件は未確認です。全症例のバックアップを取ってください。` };
   }
-  const included = new Set(last.keys);
-  const missing = list.filter((c) => !included.has(duplicateKey({
-    clinical: { caseUid: c?.clinical?.caseUid || legacyCaseUid(c) }, savedAt: c?.savedAt,
-  })));
-  const unsaved = missing.length;
   if (!unsaved) {
     return { level: 'ok', unsaved, days,
-      text: `最後のバックアップ：${when}（${last.count}件${last.encrypted ? '・暗号化' : ''}）。現在の台帳の全症例が含まれています。` };
+      text: `最後のバックアップ：${when}（${last.count}件・暗号化）。現在の台帳の全症例が含まれています。` };
   }
-  const oldest = Math.min(...missing.map((c) => (finite(c?.savedAt) ? c.savedAt : -Infinity)));
-  if (oldest === -Infinity || daysBetween(oldest, now) >= remindDays) {
+  if (daysBetween(oldest, now) >= remindDays) {
     const since = remindDays === 1 ? '前の日までに保存した症例がまだ入っていません' : `${remindDays}日以上前に保存した症例がまだ入っていません`;
     return { level: 'stale', unsaved, days,
       text: `最後のバックアップ（${when}）に含まれていない症例が ${unsaved}件あります。${since}。今日のうちにバックアップを取ってください。` };
@@ -148,7 +169,7 @@ export function usageText(estimate) {
   return `この端末でアプリが使っている量：約 ${sizeText(estimate.usage)}${quota}。アプリ本体の分も含みます。`;
 }
 
-export function createStorageGuard({ embedded = false, storage, manager = globalThis.navigator?.storage, env = currentEnv(embedded), now = () => Date.now() } = {}) {
+export function createStorageGuard({ embedded = false, refreshCases, storage, manager = globalThis.navigator?.storage, env = currentEnv(embedded), now = () => Date.now() } = {}) {
   const card = document.getElementById('cases-card');
   if (!card) throw new Error('症例台帳が見つかりません。');
   const box = document.createElement('div');
@@ -179,7 +200,16 @@ export function createStorageGuard({ embedded = false, storage, manager = global
   }
 
   let memory = null, lastCases = [], persisting = null;
-  const lastBackup = () => memory || readLastBackup(storage);
+  function lastBackup() {
+    // 容量不足でもこの画面で確認した内訳は使える。台帳を読み終えた時点で、別タブによる更新・削除を優先する。
+    if (memory) {
+      let stored = null;
+      try { stored = storageOf(storage)?.getItem(LAST_BACKUP_KEY) ?? null; } catch { /* 保存先を読み出せない場合 */ }
+      if (stored === memory.stored) return memory.record;
+      memory = null;
+    }
+    return readLastBackup(storage);
+  }
   /** 症例が 1 件以上になったら、この画面を開いている間に 1 回だけ頼む。 */
   function ensurePersistence() {
     persisting ||= requestPersistence(manager).then((result) => {
@@ -194,18 +224,39 @@ export function createStorageGuard({ embedded = false, storage, manager = global
     try { if (typeof manager?.estimate === 'function') text = usageText(await manager.estimate()); } catch { text = ''; }
     $('storage-usage').textContent = text; $('storage-usage').hidden = !text;
   }
-  async function refresh(cases = lastCases) {
-    lastCases = Array.isArray(cases) ? cases : [];
+  function showReminder() {
     const r = backupReminder({ cases: lastCases, last: lastBackup(), now: now() });
     const line = $('backup-reminder');
     line.textContent = r.text; line.dataset.level = r.level; line.hidden = r.level === 'empty';
     $('btn-go-backup').hidden = !['never', 'pending', 'stale'].includes(r.level);
+    return r;
+  }
+  let midnightTimer;
+  function scheduleMidnight() {
+    clearTimeout(midnightTimer);
+    const current = now(), next = new Date(current);
+    next.setHours(24, 0, 0, 0);
+    midnightTimer = setTimeout(() => { showReminder(); scheduleMidnight(); }, Math.max(1, next.getTime() - current));
+  }
+  function onReturn() {
+    if (document.hidden) return;
+    scheduleMidnight();
+    $('backup-reminder').hidden = true;
+    refreshCases();   // 台帳の索引を読み直した後、refresh が最新の一覧と保存記録で表示する
+  }
+  document.addEventListener('visibilitychange', onReturn);
+  window.addEventListener('focus', onReturn);
+  scheduleMidnight();
+  async function refresh(cases = lastCases) {
+    lastCases = Array.isArray(cases) ? cases : [];
+    const r = showReminder();
     if (lastCases.length) await ensurePersistence();
     await showUsage();
     return r;
   }
   function recordBackupDone(info = {}) {
-    memory = recordBackup({ ...info, at: finite(info.at) ? info.at : now() }, storage) || memory;
+    const { record, fallback } = writeBackupRecord({ ...info, at: info.at ?? now() }, storage);
+    if (record?.encrypted) memory = fallback ? { record, stored: fallback.stored } : null;
     return refresh();
   }
   return { refresh, recordBackup: recordBackupDone, ensurePersistence, homeScreenNotice: notice };
