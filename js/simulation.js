@@ -124,7 +124,9 @@ export const DEFAULT_RATIOS = {
   upperLip_per_upperIncisorRetraction: 0.60,
   lowerLip_per_lowerIncisorRetraction: 0.70,
   upperLip_per_maxillaAdvance: 0.80,
-  noseBase_per_maxillaAdvance: 0.30,
+  // 2026-12-01 院長の決定で 0.30 → 0.55。Rupperti ら 2021/2022（Le Fort I n=115）の鼻下点 Sn/A 0.57 による（SOFT_TISSUE_RATIOS_2026-10-21.md §2.4d）。
+  // 鼻尖はこの 0.4 倍（0.22）を buildFields で使う（報告 0.24〜0.35）。データ設定・CSV 較正で変えられる。
+  noseBase_per_maxillaAdvance: 0.55,
   upperLipY_per_maxillaImpaction: 0.40,
   noseBaseY_per_maxillaImpaction: 0.20,
   chin_per_mandibleSetback: 0.95,
@@ -291,7 +293,8 @@ export const PRESETS = [
   { id: 'none', label: '現状（変化なし）', values: {} },
   { id: 'nonext', label: '非抜歯', values: { u1: -1, l1: -0.5 } },
   { id: 'ext', label: '上下小臼歯抜歯', values: { u1: -5, l1: -3 } },
-  { id: 'extMax', label: '抜歯・最大後退', values: { u1: -8, l1: -6 } },
+  // 2026-12-01 院長の決定で下顎前歯を −6 → −8 mm（矯正用アンカースクリューで大きく下げる症例。文献の下の後退は 1.9〜5.1 mm、NOSE_EXTRACTION_2026-11-30.md）
+  { id: 'extMax', label: '抜歯・最大後退', values: { u1: -8, l1: -8 } },
   { id: 'extU', label: '片顎（上顎のみ）抜歯', values: { u1: -4 } },
   { id: 'lefort', label: 'Le Fort I（前進＋圧下）', values: { 'max.ap': 3, 'max.v': -3 } },
   { id: 'ssroBack', label: 'SSRO 下顎後退', values: { 'mand.ap': -6 } },
