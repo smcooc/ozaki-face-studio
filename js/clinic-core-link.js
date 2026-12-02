@@ -68,11 +68,12 @@ export function transferRecord(full = {}) {
   // 旧版（ozaki-clinical-record 以前）の保存には caseUid が無いので、端末内の連番で代用する。
   const caseUid = str(c.caseUid, 100) || `local-${full.id ?? 'unknown'}`;
   const chartNo = normalizeChartNo(c.chartNo).value;
-  const examDate = savedAt === null ? '' : localDate(savedAt);
+  const captured = Date.parse(full.capture?.camera?.takenAt);
+  const examDate = Number.isFinite(captured) ? localDate(captured) : '';
   return {
     source_system: SOURCE_SYSTEM, external_id: caseUid,
     // 8〜120 字に収める（caseUid は最大 100 字まで許しているため先頭 80 字で切る。通常の UUID は 36 字）
-    idempotency_key: `${SOURCE_SYSTEM}:${caseUid.slice(0, 80)}:${savedAt ?? full.id ?? 0}`,
+    idempotency_key: full.saveUid ? `${SOURCE_SYSTEM}:${full.saveUid}` : `${SOURCE_SYSTEM}:${caseUid.slice(0, 80)}:${savedAt ?? full.id ?? 0}`,
     occurred_at: savedAt === null ? '' : new Date(savedAt).toISOString(),
     case_no: normalizeCaseNo(c.caseNo).value, chart_no: chartNo, clinic: Object.hasOwn(CLINICS, c.clinic) ? c.clinic : '',
     patient_id: str(c.patientId, 80), label: str(full.label, 200),

@@ -162,6 +162,19 @@ export function frameQuality(points, size, pixels, turned = false) {
     score: Math.log1p(sharp) - Math.abs(roll) / 30 - (turned ? 0 : yawAsymmetry * 2) };
 }
 
+/** 手動取込は、大きな横向きと暗い写真を撮り直す案内に使う。 */
+export function frontPhotoIssue(points, canvas, pixels = measurePixels(canvas, points)) {
+  const quality = frameQuality(points, canvas, pixels);
+  const [rightEye, leftEye] = [points[33], points[263]];
+  // 鼻の偏りだけでは顔の非対称でも引っかかる。両目の推定奥行き差も大きいときに横向きとみなす。
+  // 正面用の公開サンプルでは鼻の偏り 0.28・目の傾き約10°の例がある。
+  const eyeYaw = Math.atan2(Math.abs(leftEye.z - rightEye.z), dist(leftEye, rightEye)) * DEG;
+  if ((quality.yawAsymmetry > QUALITY.yawAsymmetry && eyeYaw >= 15) || Math.abs(quality.roll) >= 45) {
+    return '横向きの写真は正面用に使えません。患者さんが正面を向いた写真を選んでください。';
+  }
+  return quality.issues.find(issue => issue.includes('明るい場所')) || '';
+}
+
 /** 案内文（左右どちらからでもよい。終わった方向は数で示す） */
 export function captureGuide(collection, hint = '') {
   const c = collection.counts;
@@ -194,7 +207,10 @@ export async function runAutoCapture({ grab, detect, pixels = measurePixels, rel
   const samplers = Object.fromEntries(Object.keys(groups).map((g) => [g, new PoseSampler()]));
   const frontSampler = new PoseSampler();
   let anchor = null, frontMisses = 0, issue = '';
-  const update = () => onUpdate({ counts: { ...collection.counts }, guide: captureGuide(collection, issue), remainingMs: collection.remaining(now()), issue });
+  let lastFrameAt = now(), lastWaitUpdate = -Infinity;
+  const update = (stalled = false) => onUpdate({ counts: { ...collection.counts },
+    guide: stalled ? 'カメラ映像が停止しています。中止してから撮り直してください。' : captureGuide(collection, issue),
+    remainingMs: collection.remaining(now()), issue });
   const releaseAll = () => [...fronts, ...Object.values(groups).flat()].forEach((f) => { if (f.canvas) release(f.canvas); f.canvas = null; });
   // 画像は使うものだけ残す（携帯のメモリを節約。1920×1440 の画像は 1 枚約 11MB）。
   // 正面はいちばん点数の高い 1 枚、左右はそれぞれピントがいちばん合った横顔 1 枚（横顔が無い間は斜め 1 枚）。他は検出点だけ持つ
@@ -210,8 +226,14 @@ export async function runAutoCapture({ grab, detect, pixels = measurePixels, rel
   };
   /** 1 フレームを調べる。採用したら true（呼び出し側はそのフレームを片付けない） */
   const step = (canvas) => {
-    const face = detect(canvas);
     issue = '';
+    let face;
+    try { face = detect(canvas); }
+    catch (err) {
+      if (err.code !== 'multiple-faces') throw err;
+      issue = '患者さん一人だけが映るようにしてください';
+      return false;
+    }
     if (!face || !face.points || face.points.length < 468) { issue = '顔が見つかりません。顔全体をカメラに向けてください'; return false; }
     const t = now(), points = face.points, size = { width: canvas.width, height: canvas.height };
     if (!collection.ready) {
@@ -253,7 +275,16 @@ export async function runAutoCapture({ grab, detect, pixels = measurePixels, rel
   while (!(ended = collection.finished(now()))) {
     if (!isCurrent()) { releaseAll(); return null; }
     const canvas = grab();
-    if (!canvas) { await wait(FRAME_INTERVAL_MS / 3); continue; }
+    if (!canvas) {
+      const t = now();
+      if (t - lastWaitUpdate >= 250) {
+        lastWaitUpdate = t;
+        update(t - lastFrameAt >= 3000);
+      }
+      await wait(FRAME_INTERVAL_MS / 3);
+      continue;
+    }
+    lastFrameAt = now();
     let kept = false;
     try { kept = step(canvas); } finally { if (!kept) release(canvas); }   // 採ったフレームの画像は keepBest・pruneSide が片付ける
     if (!isCurrent()) { releaseAll(); return null; }

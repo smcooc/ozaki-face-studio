@@ -18,7 +18,8 @@
  *   同じ caseUid＋savedAt が台帳にあれば飛ばす（重複を作らない。part を何度・どの順で読み込んでもよい）。保存日時は元のまま残す。
  * ■ 通信しない。クラウド同期も行わない。ZIP は AirDrop／USB／院内の許可された経路で運ぶ。
  */
-import { createCaseBlob, parseCaseFile } from './exports.js';
+import { createCaseBlob, parseCaseFile, MAX_CASE_BYTES } from './exports.js';
+import { restoreCase } from './cases.js';
 import { clinicalRecord } from './studio-data.js';
 import { IMAGE_EXT } from './vault-handoff.js';
 import { createZip, openZip } from './zip.js';
@@ -28,12 +29,14 @@ export const BACKUP_INDEX = 'index.json';
 /** 1 個の ZIP の目安上限（1.5GB）。createZip の上限（2GB 未満）との差 0.5GB を見積もり誤差の余裕にする。 */
 export const PART_BYTES = 1.5 * 1024 * 1024 * 1024;
 const CASE_DIR = 'cases/', ORIGINAL_DIR = 'originals/';
+const ASSET_DIR = 'assets/';
 const CASE_NAME = /^cases\/(\d{1,16})_([A-Za-z0-9._-]{1,100})\.json$/;
 /** createCaseBlob が再開用 JSON に入れられる撮影元の形式。これ以外（HEIC・AVIF など）は originals/ に別に入れる。 */
 const CASE_PHOTO_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const MIME_OF_EXT = Object.fromEntries(Object.entries(IMAGE_EXT).map(([mime, ext]) => [ext, mime]));
 const INDEX_RESERVE = 16 * 1024;        // index.json の固定部分・failed・EOCD の目安（part ごと）
 const CASE_JSON_RESERVE = 256 * 1024;   // 見積もり用: 検出点・分析値・設定など写真以外の JSON（1 症例の目安）
+const INDEX_MAX_BYTES = 16 * 1024 * 1024;
 const finite = (n) => typeof n === 'number' && Number.isFinite(n);
 const text = (s, max) => typeof s === 'string' ? s.slice(0, max) : '';
 const reasonOf = (e) => String(e?.message || e).slice(0, 200);
@@ -68,8 +71,10 @@ export function backupEntryName(record, clinical = record?.clinical) {
  * 完全レコード → 再開用 JSON の Blob。保存時の形（photo / originalPhoto / profile.photo は Blob）を createCaseBlob の引数へ写す。
  * 旧版の保存（clinical なし）には、ここで決まった症例ID（legacyCaseUid）を振る（復元後の重複判定に使う）。
  */
-export async function caseBlobFromRecord(record, clinical = backupClinical(record)) {
-  if (!record || !(record.photo instanceof Blob)) throw new Error('写真のない症例はバックアップできません。');
+export async function caseBlobFromRecord(record, clinical = backupClinical(record), attachment = null) {
+  if (!(record?.photo instanceof Blob) || !record.photo.size || (record.profile && !record.profile.photo?.size)) {
+    throw new Error('正面または側貌の写真が欠けています。');
+  }
   const profile = record.profile?.photo instanceof Blob
     ? { src: blobSource(record.profile.photo), flip: record.profile.flip, scale: record.profile.scale, dy: record.profile.dy, dz: record.profile.dz, rot: record.profile.rot, opacity: record.profile.opacity }
     : null;
@@ -79,7 +84,7 @@ export async function caseBlobFromRecord(record, clinical = backupClinical(recor
     photoCanvas: blobSource(record.photo), originalPhotoBlob: record.originalPhoto instanceof Blob ? record.originalPhoto : null,
     profile, face: record.faceSnapshot || null, analysis: record.analysis || null, analysisOptions: record.analysisOptions || null,
     clinical, capture: record.capture || null,
-  });
+  }, { attachment });
 }
 
 /** 再開用 JSON に入らない撮影元（HEIC など）。空や非 Blob は null。 */
@@ -93,6 +98,7 @@ function estimateCaseBytes(record) {
   const original = record?.originalPhoto instanceof Blob ? record.originalPhoto : null;
   let n = CASE_JSON_RESERVE + b64Bytes(record?.photo) + b64Bytes(record?.profile?.photo) + b64Bytes(record?.capture?.scan?.blob);
   for (const blob of Object.values(record?.capture?.photos || {})) n += b64Bytes(blob);
+  for (const blob of Object.values(record?.capture?.originalPhotos || {})) n += b64Bytes(blob);
   if (original) n += CASE_PHOTO_TYPES.includes(original.type) ? b64Bytes(original) : original.size + 1024;
   return n + 1024;   // ZIP のヘッダと index.json の 1 行分
 }
@@ -119,7 +125,7 @@ export function estimateBackup(records, { partBytes = PART_BYTES } = {}) {
  * 1 個の ZIP が partBytes（既定 1.5GB、検査では小さい値を渡す）を超える前に次の part に分ける（1 症例は分けない）。
  * onProgress({ phase:'case', done, total, name, failed, part }) と、part ごとに onProgress({ phase:'zip', part, parts, done, total, failed })。
  */
-export async function createBackup({ records, onProgress = null, now = new Date(), partBytes = PART_BYTES } = {}) {
+export async function createBackup({ records, onProgress = null, now = new Date(), partBytes = PART_BYTES, inlineBytes = 64 * 1024 * 1024 } = {}) {
   if (!Array.isArray(records)) throw new Error('バックアップする症例の一覧がありません。');
   const limit = finite(partBytes) && partBytes > 0 ? partBytes : PART_BYTES;
   const parts = [], failed = [], names = new Set();
@@ -134,18 +140,31 @@ export async function createBackup({ records, onProgress = null, now = new Date(
     // 同じ症例を同じミリ秒に 2 回保存することはないが、万一重なったら連番で分ける。
     for (let k = 2; names.has(name); k++) name = base.replace(/\.json$/, `-${k}.json`);
     try {
-      const blob = await caseBlobFromRecord(record, clinical);
       const original = separateOriginal(record);
+      if (original?.size > 256 * 1024 * 1024) throw new Error('撮影元の写真が大きすぎます。');
+      const assets = new Map();
+      const prefix = `${ASSET_DIR}${stemOf(name, CASE_DIR)}/`;
+      const attach = estimateCaseBytes(record) - (original?.size ?? 0) > inlineBytes ? data => {
+        const file = `${prefix}${assets.size + 1}.bin`;
+        assets.set(file, data);
+        return file;
+      } : null;
+      const blob = await caseBlobFromRecord(record, clinical, attach);
+      await parseCaseFile(blob, { attachment: file => assets.get(file) });
       const originalName = original ? `${ORIGINAL_DIR}${name.slice(CASE_DIR.length, -'.json'.length)}.${originalExt(original.type)}` : null;
       const meta = { file: name, caseUid: clinical.caseUid, caseNo: clinical.caseNo, clinic: clinical.clinic, label: text(record.label, 250),
         savedAt: finite(record.savedAt) ? record.savedAt : null, savedAtIso: finite(record.savedAt) ? new Date(record.savedAt).toISOString() : '',
         preset: typeof record.preset === 'string' ? record.preset : 'none', bytes: blob.size,
+        ...(record.saveUid ? { saveUid: record.saveUid } : {}),
         ...(original ? { original: { file: originalName, mime: original.type, bytes: original.size } } : {}) };
       // index.json の 1 行は整形で長くなるので、詰めた JSON の 2 倍＋余白で見込む。
-      const unit = entryBytes(name, blob.size) + (original ? entryBytes(originalName, original.size) : 0) + 2 * utf8Length(JSON.stringify(meta)) + 64;
+      const assetBytes = [...assets].reduce((sum, [file, data]) => sum + entryBytes(file, data.size), 0);
+      const unit = entryBytes(name, blob.size) + assetBytes + (original ? entryBytes(originalName, original.size) : 0) + 2 * utf8Length(JSON.stringify(meta)) + 64;
+      if (unit + INDEX_RESERVE >= 2 * 1024 * 1024 * 1024) throw new Error('1症例がバックアップの上限を超えています。');
       if (part.cases.length && part.bytes + unit > limit) part = newPart();
       names.add(name);
       part.entries.push({ name, data: blob });
+      for (const [file, data] of assets) part.entries.push({ name: file, data });
       if (original) { part.entries.push({ name: originalName, data: original }); part.originals++; }
       part.cases.push(meta); part.bytes += unit;
     } catch (e) {
@@ -165,7 +184,7 @@ export async function createBackup({ records, onProgress = null, now = new Date(
     p.entries.length = 0;   // 症例 JSON の Blob は ZIP の Blob が持つので、ここでは参照を手放す
   }
   // 目次に載った行だけを数える。旧版の症例にもここではすでに決まった症例IDがある。
-  const keys = parts.flatMap((p) => p.cases.map((c) => duplicateKey({ clinical: c, savedAt: c.savedAt })));
+  const keys = parts.flatMap((p) => p.cases.map((c) => duplicateKey({ clinical: c, savedAt: c.savedAt, saveUid: c.saveUid })));
   return { parts: zips, count, keys, failed, originals, createdAt: now.toISOString() };
 }
 
@@ -175,7 +194,7 @@ async function readIndex(entries, failed) {
   if (!entry) return null;
   let data;
   // 目次ファイルの CRC が合わなくても、各症例は parseCaseFile で検証するので続けられる。
-  try { data = await entry.read(); } catch (e) { failed.push({ name: BACKUP_INDEX, reason: reasonOf(e) }); return null; }
+  try { data = await entry.read(INDEX_MAX_BYTES); } catch (e) { failed.push({ name: BACKUP_INDEX, reason: reasonOf(e) }); return null; }
   let index;
   try { index = JSON.parse(new TextDecoder().decode(data)); } catch { throw new Error('index.json を読めません。'); }
   if (index?.schema !== BACKUP_SCHEMA) throw new Error('対応している Face Studio のバックアップ ZIP ではありません。');
@@ -184,6 +203,7 @@ async function readIndex(entries, failed) {
 
 /** 台帳の 1 行（listCases の summary）から重複判定キーを作る。旧版の保存（caseUid なし）はラベル＋日時で判定する。 */
 export function duplicateKey(summary) {
+  if (summary?.saveUid) return `save|${summary.saveUid}`;
   const uid = summary?.clinical?.caseUid;
   const savedAt = finite(summary?.savedAt) ? summary.savedAt : null;
   return uid ? `uid|${uid}|${savedAt}` : `legacy|${text(summary?.label, 250)}|${savedAt}`;
@@ -197,7 +217,8 @@ export function duplicateKeys(summary) {
   const savedAt = finite(summary?.savedAt) ? summary.savedAt : null;
   return [duplicateKey(summary), `uid|${legacyCaseUid(summary)}|${savedAt}`];
 }
-const isDuplicate = (keys, probe) => keys.has(duplicateKey(probe)) || keys.has(`legacy|${text(probe.label, 250)}|${probe.savedAt}`);
+const isDuplicate = (keys, probe) => keys.has(duplicateKey(probe)) ||
+  (!probe.saveUid && keys.has(`legacy|${text(probe.label, 250)}|${probe.savedAt}`));
 
 /** 顔の検出点の範囲（faceCrop と同じ余白）から 96×120 のサムネイルを作る。Node など Canvas のない環境では ''。 */
 export async function makeThumb(photo, face = null) {
@@ -239,6 +260,9 @@ export async function recordFromCaseFile(parsed, { savedAt, source = null, thumb
 
 /** originals/ の撮影元を読み、MIME を決めて Blob にする（index.json の mime を優先。無ければ拡張子から）。 */
 async function readOriginal(entry, meta) {
+  if (!entry?.size || (meta?.original?.bytes != null && entry.size !== meta.original.bytes)) {
+    throw new Error('目次に記録された撮影元の写真が見つからないか、大きさが一致しません。');
+  }
   const data = await entry.read();
   const ext = entry.name.slice(entry.name.lastIndexOf('.') + 1).toLowerCase();
   const mime = typeof meta?.original?.mime === 'string' && /^image\/[a-z0-9.+-]{1,60}$/.test(meta.original.mime) ? meta.original.mime
@@ -264,80 +288,62 @@ export async function restoreBackup(zipBlob, { existing = [], saveCase = saveRes
   result.parts = positiveInt(index?.parts) || 1;
   result.part = Math.min(positiveInt(index?.part) || 1, result.parts);
   const keys = new Set((Array.isArray(existing) ? existing : []).flatMap(duplicateKeys));
-  const files = entries.filter((e) => e.name.startsWith(CASE_DIR) && e.name.endsWith('.json')).sort((a, b) => a.name.localeCompare(b.name));
+  const files = new Map(entries.map(e => [e.name, e]));
+  const names = new Set(entries.filter(e => e.name.startsWith(CASE_DIR) && e.name.endsWith('.json')).map(e => e.name));
+  for (const name of indexed.keys()) {
+    if (typeof name !== 'string' || !CASE_NAME.test(name)) {
+      result.failed.push({ name: BACKUP_INDEX, reason: '目次の症例名が不正です。' });
+      continue;
+    }
+    names.add(name);
+  }
   const originals = new Map(entries.filter((e) => e.name.startsWith(ORIGINAL_DIR)).map((e) => [stemOf(e.name, ORIGINAL_DIR), e]));
-  if (!files.length) throw new Error('この ZIP に症例（cases/*.json）が入っていません。');
-  result.total = files.length;
-  for (let i = 0; i < files.length; i++) {
-    const { name } = files[i];
+  const sorted = [...names].sort((a, b) => a.localeCompare(b));
+  if (!sorted.length && !result.failed.length) throw new Error('この ZIP に症例（cases/*.json）が入っていません。');
+  result.total = sorted.length;
+  for (const [i, name] of sorted.entries()) {
     try {
-      const parsed = await parseCaseFile(new Blob([await files[i].read()], { type: 'application/json' }));
       const meta = indexed.get(name), fromName = name.match(CASE_NAME);
+      const entry = files.get(name);
+      if (!entry || (meta?.bytes != null && entry.size !== meta.bytes)) throw new Error('目次に記録された症例が見つからないか、大きさが一致しません。');
+      const prefix = `${ASSET_DIR}${stemOf(name, CASE_DIR)}/`;
+      const attachment = async (file, size, limit) => {
+        const asset = typeof file === 'string' && file.startsWith(prefix) && files.get(file);
+        if (!asset?.size || asset.size !== size) throw new Error('バックアップに写真・スキャンの一部が見つかりません。');
+        return new Blob([await asset.read(limit)]);
+      };
+      const parsed = await parseCaseFile(new Blob([await entry.read(MAX_CASE_BYTES)], { type: 'application/json' }), { attachment });
+      if (meta?.caseUid && parsed.clinical.caseUid !== meta.caseUid) throw new Error('目次と症例の識別番号が一致しません。');
       const savedAt = finite(meta?.savedAt) ? meta.savedAt : fromName ? Number(fromName[1]) : Date.parse(parsed.restoredFrom?.createdAt) || Date.now();
+      const saveUid = typeof meta?.saveUid === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(meta.saveUid) ? meta.saveUid : undefined;
+      const externalOriginal = meta?.original ? files.get(meta.original.file) : originals.get(stemOf(name, CASE_DIR));
+      if (meta?.original && (!externalOriginal || !externalOriginal.name.startsWith(ORIGINAL_DIR) ||
+          stemOf(externalOriginal.name, ORIGINAL_DIR) !== stemOf(name, CASE_DIR))) {
+        throw new Error('目次に記録された撮影元の写真が見つからないか、症例と一致しません。');
+      }
+      const originalPhoto = externalOriginal ? await readOriginal(externalOriginal, meta) : null;
       // 重複はサムネイルを作る前に判定する（part を読み直すときに無駄な処理をしない）
-      if (isDuplicate(keys, { clinical: parsed.clinical, label: parsed.label, savedAt })) { result.skipped++; }
+      if (saveCase !== saveRestoredCase && isDuplicate(keys, { clinical: parsed.clinical, label: parsed.label, savedAt, saveUid })) { result.skipped++; }
       else {
         const record = await recordFromCaseFile(parsed, { savedAt, thumb, source: { backup: BACKUP_SCHEMA, backupCreatedAt: result.backupCreatedAt, file: name, createdAt: parsed.restoredFrom?.createdAt || '' } });
-        const original = record.originalPhoto ? null : originals.get(stemOf(name, CASE_DIR));
-        if (original) {
-          // 撮影元が壊れていても症例は復元し、撮影元だけを failed に残す。
-          try { record.originalPhoto = await readOriginal(original, meta); result.originals++; }
-          catch (e) { result.failed.push({ name: original.name, reason: `撮影元を戻せませんでした（症例は復元します）: ${reasonOf(e)}` }); }
+        if (originalPhoto) record.originalPhoto = originalPhoto;
+        if (saveUid) record.saveUid = saveUid;
+        if (await saveCase(record) === false) { result.skipped++; }
+        else {
+          keys.add(duplicateKey(record)); result.restored++;
+          if (originalPhoto) result.originals++;
         }
-        await saveCase(record); keys.add(duplicateKey(record)); result.restored++;
       }
     } catch (e) {
       result.failed.push({ name, reason: reasonOf(e) });
     }
-    onProgress?.({ phase: 'case', done: i + 1, total: files.length, name, ...result });
+    onProgress?.({ phase: 'case', done: i + 1, name, ...result });
   }
   return result;
 }
 
-// ---------------------------------------------------------------------------
-// 保存日時を保ったまま症例を書き込む（cases.js の saveCase は常に現在時刻を savedAt にするため、復元ではこちらを使う）。
-// DB 名・ストア名・summary の形は cases.js と同じ。cases.js を変えるときはここも合わせること。
-// ---------------------------------------------------------------------------
-const DB_NAME = 'ozaki-sim-cases', STORE = 'cases', INDEX = 'case-index', DB_VERSION = 2;
-function summary(r) {
-  return { id: r.id, label: r.label, savedAt: r.savedAt, thumb: r.thumb, preset: r.preset, clinical: r.clinical || null,
-    captureViews: Object.keys(r.capture?.photos || {}), hasScan: !!r.capture?.scan };
-}
-function openCaseDb(version) {
-  return new Promise((resolve, reject) => {
-    const req = version ? indexedDB.open(DB_NAME, version) : indexedDB.open(DB_NAME);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
-      if (!db.objectStoreNames.contains(INDEX)) {
-        const index = db.createObjectStore(INDEX, { keyPath: 'id' });
-        index.createIndex('patientId', 'clinical.patientId'); index.createIndex('caseUid', 'clinical.caseUid');
-        const cursor = req.transaction.objectStore(STORE).openCursor();
-        cursor.onsuccess = () => { const c = cursor.result; if (c) { index.put(summary(c.value)); c.continue(); } };
-      }
-    };
-    req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };
-    req.onerror = () => reject(req.error);
-    req.onblocked = () => reject(new Error('別のタブを閉じてから再試行してください。'));
-  });
-}
-/** 復元した症例を savedAt を保って追加し、台帳（case-index）も更新する。戻り値は新しい id。 */
-export async function saveRestoredCase(record) {
+// 照合と書き込みを同じ IndexedDB トランザクションで行う。原本だけ欠けた症例は補える。
+export function saveRestoredCase(record) {
   if (!finite(record?.savedAt)) throw new Error('復元する症例の保存日時がありません。');
-  let db;
-  try { db = await openCaseDb(DB_VERSION); }
-  catch (e) { if (e?.name !== 'VersionError') throw e; db = await openCaseDb(); }   // 将来 cases.js が版を上げても開ける
-  if (!db.objectStoreNames.contains(STORE) || !db.objectStoreNames.contains(INDEX)) { db.close(); throw new Error('症例台帳の形式が一致しません。'); }
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE, INDEX], 'readwrite');
-    let id;
-    tx.oncomplete = () => { db.close(); resolve(id); };
-    tx.onerror = tx.onabort = () => { db.close(); reject(tx.error || new Error('症例の復元が中断されました。')); };
-    try {
-      const entry = { ...record };
-      delete entry.id;
-      const req = tx.objectStore(STORE).add(entry);
-      req.onsuccess = () => { id = req.result; tx.objectStore(INDEX).put(summary({ ...entry, id })); };
-    } catch (e) { tx.abort(); reject(e); }
-  });
+  return restoreCase(record, row => isDuplicate(new Set(duplicateKeys(row)), record));
 }

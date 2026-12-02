@@ -29,16 +29,15 @@
     event.target.disabled = true;
     show('アプリの読み込みを修復しています…');
     try {
+      const recoveryUrl = new URL('?sim-recover=1', root);
+      const response = await fetch(recoveryUrl, { cache: 'no-store' });
+      if (!response.ok || !(await response.text()).includes('id="loading-overlay"')) throw new Error('配信画面を確認できません。');
       if ('serviceWorker' in navigator) {
         const registrations = await navigator.serviceWorker.getRegistrations();
         await Promise.all(registrations.filter((r) => r.scope === root.href).map((r) => r.unregister()));
       }
-      if ('caches' in window) {
-        const names = await caches.keys();
-        await Promise.all(names.filter((name) => name.startsWith('ozaki-sim-')).map((name) => caches.delete(name)));
-      }
-      // IndexedDB・localStorage・Cookieには触れない。残存ワーカーも通過する専用URLへ移動。
-      location.replace(new URL('?sim-recover=1', root).href);
+      // キャッシュの整理は、新しい一式を検証したワーカーの有効化時に行う。
+      location.replace(recoveryUrl.href);
     } catch {
       show('修復を完了できませんでした。「ブラウザで開く」からログインを確認してください。', true);
       event.target.disabled = false;

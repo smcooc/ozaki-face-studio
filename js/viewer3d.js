@@ -261,7 +261,7 @@ export class Viewer3D {
   }
 
   /** S 座標の変位 [dX,dY,dZ]*N を設定 */
-  setDisplacement(d3) {
+  setDisplacement(d3, morphT = this.morphT) {
     if (!this.displacement) return;
     const N = this.N;
     const D = this.displacement;
@@ -280,16 +280,18 @@ export class Viewer3D {
       D[j * 3] = D[j * 3 + 1] = D[j * 3 + 2] = 0;
       for (const [i, w] of e.disp) for (let a = 0; a < 3; a++) D[j * 3 + a] += D[i * 3 + a] * w;
     });
-    this._updateOverlayDisplacement();
+    if (this.scanOverlay) this.scanOverlay.displacementDirty = true;
+    this.morphT = morphT;
     this._applyMorph();
   }
 
   /** 実測スキャンの各頂点の変位を、顔モデルの変位から前計算した重み（scan-fit.js の buildTransfer）で写す */
   _updateOverlayDisplacement() {
     const o = this.scanOverlay;
-    if (!o) return;
+    if (!o?.displacementDirty) return;
     if (o.transfer && this.displacement) applyTransfer(o.transfer, this.displacement, o.disp);
     else o.disp.fill(0);
+    o.displacementDirty = false;
   }
 
   setMorph(t) {
@@ -314,14 +316,20 @@ export class Viewer3D {
       contextPos.needsUpdate = true;
       this.contextMesh.geometry.computeBoundingSphere();
     }
-    if (this.scanOverlay) {
-      const o = this.scanOverlay, attr = o.mesh.geometry.getAttribute('position'), out = attr.array;
-      for (let i = 0; i < out.length; i++) out[i] = o.base[i] + o.disp[i] * t;
-      attr.needsUpdate = true;
-      if (o.lit) o.mesh.geometry.computeVertexNormals();
-      o.mesh.geometry.computeBoundingSphere();
-    }
+    if (this.scanOverlayVisible) this._applyScanMorph();
     this._needsRender = true;
+  }
+
+  _applyScanMorph() {
+    const o = this.scanOverlay;
+    if (!o) return;
+    this._updateOverlayDisplacement();
+    const attr = o.mesh.geometry.getAttribute('position'), out = attr.array;
+    const t = this.morphT;
+    for (let i = 0; i < out.length; i++) out[i] = o.base[i] + o.disp[i] * t;
+    attr.needsUpdate = true;
+    if (o.lit) o.mesh.geometry.computeVertexNormals();
+    o.mesh.geometry.computeBoundingSphere();
   }
 
   setView(name) {
@@ -589,8 +597,7 @@ export class Viewer3D {
     mesh.renderOrder = 5;
     mesh.visible = this.scanOverlayVisible;
     this.pivot.add(mesh);
-    this.scanOverlay = { mesh, base, disp: new Float32Array(count * 3), transfer, count, indices: indices && indices.length ? indices : null, modelMm: positions, pxPerMm, lit };
-    this._updateOverlayDisplacement();
+    this.scanOverlay = { mesh, base, disp: new Float32Array(count * 3), displacementDirty: true, transfer, count, indices: indices && indices.length ? indices : null, modelMm: positions, pxPerMm, lit };
     this._applyMorph();
     this._syncPhotoOpacity();
     this.onScanOverlayChange?.(this.scanOverlay);
@@ -598,10 +605,17 @@ export class Viewer3D {
 
   /** 実測スキャンの重ね表示の ON/OFF（overlay が無くても状態は記憶する） */
   setScanOverlayVisible(on) {
+    const show = on && !this.scanOverlayVisible;
     this.scanOverlayVisible = !!on;
+    if (show) this._applyScanMorph();
     if (this.scanOverlay) this.scanOverlay.mesh.visible = this.scanOverlayVisible;
     this._syncPhotoOpacity();
     this.onScanOverlayChange?.(this.scanOverlay);
+  }
+
+  scanOverlayForExport() {
+    this._updateOverlayDisplacement();
+    return this.scanOverlay;
   }
 
   // -------------------------------------------------------------------------
@@ -735,6 +749,7 @@ export class Viewer3D {
   // 比較画像用のスナップショット
   // -------------------------------------------------------------------------
   snapshot({ view = 'profile-r', morphT = 1, focus = 'face', width = 600, height = 750, ghost = false }) {
+    if (this.renderer.getContext().isContextLost()) throw new Error('3D表示が一時停止しています。顔が再表示されてから保存してください。');
     const save = {
       rotY: this.root.rotation.y, rotX: this.root.rotation.x, morph: this.morphT,
       target: this.curTarget.clone(), dist: this.curDist, aspect: this.camera.aspect, ghost: this.showGhost,

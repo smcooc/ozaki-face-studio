@@ -49,7 +49,7 @@ export async function initFaceEngine(opts = {}) {
   landmarker = await FaceLandmarker.createFromOptions(fileset, {
     baseOptions,
     runningMode: 'IMAGE',
-    numFaces: 1,
+    numFaces: 2,   // 付き添いなどが写った写真を一人の症例に使わない
     outputFaceBlendshapes: false,
   });
 }
@@ -80,6 +80,11 @@ export function detectFace(canvas) {
   if (!landmarker) throw new Error('顔認識エンジンが初期化されていません');
   const result = landmarker.detect(canvas);
   if (!result.faceLandmarks || result.faceLandmarks.length === 0) return null;
+  if (result.faceLandmarks.length > 1) {
+    const err = new Error('写真に複数の顔が写っています。患者さん一人だけの写真を選ぶか、撮り直してください。');
+    err.code = 'multiple-faces';
+    throw err;
+  }
 
   const lm = result.faceLandmarks[0];
   const W = canvas.width;

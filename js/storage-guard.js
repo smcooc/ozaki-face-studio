@@ -49,7 +49,7 @@ export function readLastBackup(storage) {
 function backupRecord({ at, count, encrypted, keys }) {
   const value = { at: Math.round(at), count: finite(count) && count > 0 ? Math.round(count) : 0, encrypted: encrypted === true };
   // 旧版の重複照合用の legacy|ラベル|日時 は保存しない。収録した症例IDのキーだけを一度ずつ持つ。
-  if (Array.isArray(keys)) value.keys = [...new Set(keys.filter((k) => typeof k === 'string' && k.startsWith('uid|')))];
+  if (Array.isArray(keys)) value.keys = [...new Set(keys.filter(k => typeof k === 'string' && /^(uid|save)\|/.test(k)))];
   return value;
 }
 
@@ -101,7 +101,7 @@ export function backupReminder({ cases = [], last = null, now = Date.now(), remi
   for (const c of list) {
     if (!validTime(c?.savedAt)) invalid = true;
     if (included.size && included.has(duplicateKey({
-      clinical: { caseUid: c?.clinical?.caseUid || legacyCaseUid(c) }, savedAt: c?.savedAt,
+      clinical: { caseUid: c?.clinical?.caseUid || legacyCaseUid(c) }, savedAt: c?.savedAt, saveUid: c?.saveUid,
     }))) continue;
     unsaved++;
     if (c?.savedAt < oldest) oldest = c.savedAt;

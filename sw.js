@@ -4,7 +4,7 @@
  * 2回目以降はオフラインでも起動できるようにする。
  * ファイルを更新したら CACHE_VERSION を上げること（古いキャッシュは自動削除）。
  */
-const CACHE_VERSION = 'ozaki-sim-v26';
+const CACHE_VERSION = 'ozaki-sim-v27';
 
 const PRECACHE = [
   './',
@@ -77,28 +77,32 @@ async function cacheResponse(response, path) {
   return new Response(body, { status: response.status, statusText: response.statusText, headers });
 }
 
+const INSTALL_CACHE = `${CACHE_VERSION}-install`;
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     // 検証済みファイルを更新専用キャッシュへ保存し、全件がそろった場合だけ有効化。
     // 大きなWASMの本文も逐次消費し、未読ストリームで接続枠が埋まることを防ぐ。
-    const cache = await caches.open(CACHE_VERSION);
+    const cache = await caches.open(INSTALL_CACHE);
     const results = await Promise.allSettled(PRECACHE.map(async (p) => {
       const url = new URL(p, self.location.href);
       const res = await fetch(url, { credentials: 'same-origin', cache: 'reload' });
       await cache.put(url.href, await cacheResponse(res, url.pathname));
     }));
     const failed = results.find((r) => r.status === 'rejected');
-    if (failed) { await caches.delete(CACHE_VERSION); throw failed.reason; }
-    await self.skipWaiting();
+    if (failed) { await caches.delete(INSTALL_CACHE); throw failed.reason; }
+    // 利用中の画面を引き取らない。前の版のタブが閉じた後に有効になる。
   })());
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('ozaki-sim-') && k !== CACHE_VERSION).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    const staged = await caches.open(INSTALL_CACHE), cache = await caches.open(CACHE_VERSION);
+    for (const request of await staged.keys()) await cache.put(request, await staged.match(request));
+    // 新しい一式が使える状態になってから前のキャッシュを片付ける。
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(k => k.startsWith('ozaki-sim-') && k !== CACHE_VERSION).map(k => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
 
 // アプリ同梱ファイルだけをキャッシュする。公開先の認証ページや他のシステムは対象外。

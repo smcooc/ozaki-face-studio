@@ -15,7 +15,7 @@ import {
   initFaceEngine, detectFace, refineContourDepth, supportsWasmSimd, getMeshTopology,
 } from './face-engine.js';
 import {
-  PARAM_GROUPS, PARAMS, PRESETS, DEFAULT_RATIOS, RATIO_LABELS, LM,
+  PARAM_GROUPS, PARAMS, PRESETS, DEFAULT_RATIOS, RATIO_LABELS, LM, MAX_RATIO, isValidRatio,
   defaultParams, presetParams, buildAnatomy, buildFields, computeField, measure, describeParams, buildAdjacency,
 } from './simulation.js';
 import { triangulate, filterSliverTriangles, withBorderPoints, drawWarped } from './warp.js';
@@ -24,12 +24,12 @@ import { buildMouth } from './mouth.js';
 import { saveCase, listCases, getCase, deleteCase } from './cases.js';
 import { applyLipClosure } from './lip-closure.js';
 import { createAnalysisUI, DEFAULT_ANALYSIS_OPTIONS } from './analysis-ui.js';
-import { validateFaceSnapshot, buildExportModel, createPly, createGlb, canvasBlob, createCaseBlob, parseCaseFile } from './exports.js';
+import { validateFaceSnapshot, buildExportModel, createPly, createGlb, canvasBlob, createCaseBlob, parseCaseFile, PATIENT_IMAGE_NOTICE } from './exports.js';
 import { fuseDepth, depthFusionRecord } from './multiview.js';
 import { buildTransfer, modelFrameFromF } from './scan-fit.js';
 import { createGuideUI } from './guide.js';
 import { createExplanationUI } from './explanation.js';
-import { runAutoCapture, planCaptureUse, captureSummary, videoCaptureSource, GROUP_LABELS, FRAMES_PER_GROUP, REQUIRED_GROUPS } from './auto-capture.js';
+import { runAutoCapture, planCaptureUse, captureSummary, videoCaptureSource, frontPhotoIssue, GROUP_LABELS, FRAMES_PER_GROUP, REQUIRED_GROUPS } from './auto-capture.js';
 
 const STORAGE_KEY = 'ozaki-sim-ratios-v2';
 const UI_KEY = 'ozaki-sim-ui-v1';
@@ -100,6 +100,7 @@ let backupUI = null;
 let storageGuard = null;
 let cameraStream = null;
 let cameraFacing = 'user';
+let activeCameraFacing = null;
 let cameraGeneration = 0;
 const knobs = {};
 const $ = (id) => document.getElementById(id);
@@ -108,6 +109,13 @@ const $ = (id) => document.getElementById(id);
 // 初期化
 // ---------------------------------------------------------------------------
 async function main() {
+  storageGuard = createStorageGuard({ embedded: IS_EMBEDDED, refreshCases: refreshCaseList });
+  backupUI = createBackupUI({ listCases, getCase, saveFile, refreshCases: refreshCaseList, onBackup: async (info) => {
+    await storageGuard.recordBackup(info);
+    await refreshCaseList();
+  } });
+  $('startup-backup-open').hidden = false;
+  $('startup-backup-open').onclick = backupUI.openRecovery;
   bindPhotoInputs();
   bindWorkspace();
   bindSettings();
@@ -153,11 +161,6 @@ async function main() {
   clinicalUI = createClinicalUI({ getState: () => state, getReport: options => analysisUI.getReport(options), openAnalysis: () => analysisUI.open(), saveCase: openSaveDialog, saveFile, refreshCases: refreshCaseList });
   // 一括バックアップ（ZIP・写真込み）と保管庫向けの写真書き出し。saveCase は渡さない（復元時は保存日時を保つため backup.js 側で保存する）
   // 端末の中の症例を守る（保存を消さないよう頼む・最後のバックアップの知らせ・iPhone/iPad の Safari のページのままの注意）
-  storageGuard = createStorageGuard({ embedded: IS_EMBEDDED, refreshCases: refreshCaseList });
-  backupUI = createBackupUI({ listCases, getCase, saveFile, refreshCases: refreshCaseList, onBackup: async (info) => {
-    await storageGuard.recordBackup(info);
-    await refreshCaseList();   // 作成・保存確認の間に別の画面で増えた症例も数える
-  } });
   $('nav-capture').onclick = () => captureUI.open();
   $('btn-extra-photos-home').onclick = () => captureUI.open();
   $('nav-analysis').onclick = () => analysisUI.open();
@@ -239,6 +242,7 @@ async function unpackEmbedded(id) {
 // ファイル選択・JSON解析・症例取得の開始時点から同じ要求番号を引き継ぐ。
 // 症例IDは同じ症例の再読込でも変わらないため、有効期間の判定には使わない。
 let photoLoadGeneration = 0;
+let savingCase = false;
 let profileLoadGeneration = 0;
 let pendingPhotoLoad = null;
 let photoLoadControls = null;
@@ -252,6 +256,7 @@ function finishPhotoLoad(request) {
   if (pendingPhotoLoad === request) pendingPhotoLoad = null;
 }
 function beginPhotoLoad() {
+  if (savingCase) return null;
   finishPhotoLoad(pendingPhotoLoad);
   profileLoadGeneration++;
   captureUI?.invalidateLoads();
@@ -274,6 +279,7 @@ async function loadPhotoFile(file, restore, request) {
 }
 async function importCaseFile(file) {
   const request = beginPhotoLoad();
+  if (request === null) return false;
   setStatus('busy', '症例ファイルを確認しています…');
   try {
     const record = await parseCaseFile(file);
@@ -294,6 +300,7 @@ function bindPhotoInputs() {
     if (!file) return;
     e.target.value = '';
     const request = beginPhotoLoad();
+    if (request === null) return;
     try {
       await loadPhotoFile(file, null, request);
     } catch (err) {
@@ -324,11 +331,11 @@ function bindPhotoInputs() {
     cnv.width = video.videoWidth;
     cnv.height = video.videoHeight;
     const ctx = cnv.getContext('2d');
-    if (cameraFacing === 'user') { ctx.translate(cnv.width, 0); ctx.scale(-1, 1); }
     ctx.drawImage(video, 0, 0);
-    stopCamera();
+    const camera = { facing: activeCameraFacing, mirrored: false, takenAt: new Date().toISOString() };
     const request = beginPhotoLoad();
-    handleNewPhoto(cnv, null, null, request).catch(err => {
+    if (request === null) return;
+    handleNewPhoto(cnv, null, null, request, camera).catch(err => {
       if (!isPhotoLoadCurrent(request)) return;
       console.error(err);
       setStatus('err', '写真を読み込めませんでした。別の写真でお試しください。');
@@ -337,6 +344,7 @@ function bindPhotoInputs() {
 }
 
 async function startCamera() {
+  if (savingCase) return;
   cancelPhotoLoads();
   const request = cameraGeneration;
   const facing = cameraFacing;
@@ -347,9 +355,11 @@ async function startCamera() {
     });
     if (request !== cameraGeneration) { stream.getTracks().forEach(t => t.stop()); return; }
     cameraStream = stream;
+    const reported = stream.getVideoTracks?.()[0]?.getSettings?.().facingMode;
+    activeCameraFacing = ['user', 'environment'].includes(reported) ? reported : facing;
     const video = $('camera-video');
     video.srcObject = stream;
-    video.style.transform = facing === 'user' ? 'scaleX(-1)' : '';
+    video.style.transform = activeCameraFacing === 'user' ? 'scaleX(-1)' : '';
     $('camera-area').hidden = false;
   } catch (err) {
     if (request !== cameraGeneration) return;
@@ -376,7 +386,8 @@ function stopCamera() {
 async function startAutoCapture() {
   const video = $('camera-video');
   if (!cameraStream || !video.videoWidth) { setStatus('err', 'カメラの映像が出てから「自動撮影」を押してください。'); return; }
-  const request = cameraGeneration, facing = cameraFacing;
+  const request = cameraGeneration;
+  const camera = { facing: activeCameraFacing, mirrored: false, takenAt: new Date().toISOString() };
   const isCurrent = () => request === cameraGeneration;
   for (const id of ['btn-shutter', 'btn-auto-capture', 'btn-switch-cam']) $(id).disabled = true;
   $('auto-capture-panel').hidden = false;
@@ -390,7 +401,6 @@ async function startAutoCapture() {
     cnv.width = Math.round(video.videoWidth * k);
     cnv.height = Math.round(video.videoHeight * k);
     const ctx = cnv.getContext('2d');
-    if (facing === 'user') { ctx.translate(cnv.width, 0); ctx.scale(-1, 1); }   // シャッターと同じく、前面カメラは鏡像で残す
     ctx.drawImage(video, 0, 0, cnv.width, cnv.height);
     return cnv;
   };
@@ -406,7 +416,7 @@ async function startAutoCapture() {
   }
   if (!result || !isCurrent()) return;
   stopCamera();
-  await finishAutoCapture(result);
+  await finishAutoCapture(result, camera);
 }
 
 /**
@@ -416,6 +426,7 @@ async function startAutoCapture() {
  */
 async function startVideoCapture(file) {
   const request = beginPhotoLoad();
+  if (request === null) return;
   const isCurrent = () => isPhotoLoadCurrent(request);
   const url = URL.createObjectURL(file);
   const video = document.createElement('video');
@@ -509,7 +520,7 @@ function renderAutoCapture({ counts, guide, remainingMs }) {
   $('auto-capture-time').textContent = `残り最大 ${Math.ceil(remainingMs / 1000)} 秒（そろうと自動で終わります）`;
 }
 
-async function finishAutoCapture(result) {
+async function finishAutoCapture(result, camera = null) {
   const plan = planCaptureUse(result), summary = captureSummary(result);
   const release = () => [...result.fronts, ...Object.values(result.groups).flat()].forEach((f) => { if (f.canvas) { f.canvas.width = 0; f.canvas.height = 0; f.canvas = null; } });
   if (result.fronts.length < FRAMES_PER_GROUP || !plan.front) {
@@ -519,7 +530,7 @@ async function finishAutoCapture(result) {
   }
   const request = beginPhotoLoad();
   try {
-    if (!await handleNewPhoto(plan.front.canvas, null, null, request) || !isPhotoLoadCurrent(request)) return;
+    if (!await handleNewPhoto(plan.front.canvas, null, null, request, camera) || !isPhotoLoadCurrent(request)) return;
     const done = await captureUI.applyAutoCapture({ slots: plan.slots, views: plan.views, checks: plan.checks, summary });
     if (done && isPhotoLoadCurrent(request)) flashNote(done.note);
   } catch (err) {
@@ -545,7 +556,7 @@ async function loadImageFile(file) {
   });
 }
 
-async function handleNewPhoto(source, restore = null, originalFile = null, request = beginPhotoLoad()) {
+async function handleNewPhoto(source, restore = null, originalFile = null, request = beginPhotoLoad(), camera = null) {
   if (!isPhotoLoadCurrent(request)) { source.close?.(); return false; }
   try {
     let canvas, original;
@@ -560,6 +571,9 @@ async function handleNewPhoto(source, restore = null, originalFile = null, reque
       canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
       original = originalFile || restore?.originalPhoto || restore?.originalPhotoBlob ||
         (typeof source.toBlob === 'function' ? await toBlob(source, 'image/png') : null);
+      if (typeof source.toBlob === 'function' && !original?.size) {
+        throw new Error('撮影した写真を保存用に変換できませんでした。');
+      }
     } finally { source.close?.(); }
     if (!isPhotoLoadCurrent(request)) return false;
     setStatus('busy', '顔を検出して3Dモデルを作っています…');
@@ -573,41 +587,75 @@ async function handleNewPhoto(source, restore = null, originalFile = null, reque
       const candidate = hasSavedFace ? validateFaceSnapshot(restore.faceSnapshot) : detectFace(canvas);
       if (candidate && (candidate.width !== canvas.width || candidate.height !== canvas.height)) throw new Error('保存された画像と検出点の寸法が一致しません。');
       face = candidate;
-    } catch (err) { console.error(err); }
+    } catch (err) {
+      if (err.code === 'multiple-faces') { setStatus('err', err.message); return false; }
+      console.error(err);
+    }
     if (!face) {
       setStatus('err', hasSavedFace
         ? '保存された写真と検出点を読み込めませんでした。症例ファイルを確認してください。'
         : '顔を検出できませんでした。正面を向いた明るい写真でもう一度お試しください。');
       return;
     }
-    // 検証に失敗した場合は、現在の写真・再開ボタン・症例の状態をそのまま保つ。
-    showPreview(canvas);
+    if (!restore) {
+      const issue = frontPhotoIssue(face.points, canvas);
+      if (issue) { setStatus('err', issue); return false; }
+    }
+    // 写真・検出点・縮尺・追加資料は、すべてそろってから患者を切り替える。
     photoLoadControls = request;
     $('btn-open-ws').hidden = true;
     $('btn-extra-photos-home').hidden = true;
-    clearTimeout(state.hist.timer);
-    state.photoCanvas = canvas;
-    explanationUI?.reset();
-    state.originalPhoto = original;
-    state.caseLabel = restore?.label || '';
-    state.clinical = clinicalRecord(restore?.clinical || {});
-    captureUI.reset(restore?.capture || {});
-    state.lipClosure = typeof restore?.lipClosure === 'object' && restore.lipClosure !== null
-      ? restore.lipClosure.enabled !== false : restore?.lipClosure !== false;
-    state.analysisOptions = { ...structuredClone(DEFAULT_ANALYSIS_OPTIONS), ...restore?.analysisOptions };
-    state.face = face;
-    setPhotoScale();
-    // 別の患者の写真では側貌写真・奥行き補正を引き継がない
-    state.depth = restore?.depth ?? 100;
-    clearProfilePhoto({ silent: true });
-    if (restore) {
-      state.params = { ...defaultParams(), ...restore.params };
-      state.preset = restore.preset || 'custom';
-      if (restore.ratios) state.ratios = { ...DEFAULT_RATIOS, ...restore.ratios };
+    const clinical = clinicalRecord(restore?.clinical || {});
+    const capture = validateCapture(restore?.capture || (camera ? { camera } : {}));
+    const analysisOptions = { ...structuredClone(DEFAULT_ANALYSIS_OPTIONS), ...restore?.analysisOptions };
+    const warnings = [];
+    const ratios = restore?.ratios ? { ...DEFAULT_RATIOS } : loadRatios();
+    if (restore?.ratios) {
+      const invalid = [];
+      for (const [id, value] of Object.entries(restore.ratios)) {
+        if (Object.hasOwn(DEFAULT_RATIOS, id) && isValidRatio(value)) ratios[id] = value;
+        else invalid.push(`${RATIO_LABELS[id] || id}（${String(value).slice(0, 20)}）`);
+      }
+      if (invalid.length) warnings.push(`保存時の比率が範囲外です。該当項目を初期値で開きました。別の案として保存する前に設定をご確認ください。${invalid.join('、')}`);
     }
-    setupFaceModel({ refined: !!restore?.faceSnapshot });
-    if (restore?.profile?.photo) await loadProfilePhoto(restore.profile.photo, restore.profile);
-    if (!isPhotoLoadCurrent(request)) return false;
+    setPhotoScale(face, analysisOptions.measuredIPD ?? null);
+    const profile = { src: null, canvas: null, flip: false, scale: 100, dy: 0, dz: 0, rot: 0, opacity: 55 };
+    if (restore?.profile?.photo) {
+      const src = await decodeProfilePhoto(restore.profile.photo, () => isPhotoLoadCurrent(request));
+      if (!isPhotoLoadCurrent(request)) return false;
+      const { flip, scale, dy, dz, rot, opacity } = restore.profile;
+      Object.assign(profile, { src, flip: !!flip, scale, dy, dz, rot, opacity: opacity ?? 55 });
+    }
+    const previous = { ...state };
+    try {
+      Object.assign(state, {
+        photoCanvas: canvas, originalPhoto: original, caseLabel: restore?.label || '', clinical, capture, face,
+        field: null, rawField: null, metrics: null, quickAnalysis: null,
+        lipClosure: typeof restore?.lipClosure === 'object' && restore.lipClosure !== null
+          ? restore.lipClosure.enabled !== false : restore?.lipClosure !== false,
+        analysisOptions, profile, depth: restore?.depth ?? 100,
+        params: { ...defaultParams(), ...restore?.params },
+        preset: restore ? restore.preset || 'custom' : 'none',
+        ratios,
+      });
+      setupFaceModel({ refined: hasSavedFace, syncScan: false });
+      if (profile.src) renderProfileCanvas();
+    } catch (err) {
+      Object.assign(state, previous);
+      if (previous.face && previous.anatomy) {
+        rebuildModel();
+        if (previous.profile.src) renderProfileCanvas();
+      }
+      throw err;
+    }
+    if (state.align) cancelAlign({ restoreOpacity: false });
+    analysisUI?.clearPrint();
+    clearTimeout(state.hist.timer);
+    showPreview(canvas);
+    renderReadout();
+    explanationUI?.reset();
+    captureUI.reset(capture);
+    captureUI.syncScanOverlay?.().catch?.(err => console.warn('実測スキャンの表示', err));
     syncAllControls();
     state.hist = { stack: [], idx: -1, timer: null };
     histCommit();
@@ -615,6 +663,13 @@ async function handleNewPhoto(source, restore = null, originalFile = null, reque
     $('btn-open-ws').hidden = false;
     $('btn-extra-photos-home').hidden = false;
     openWorkspace();
+    if (capture.camera?.facing === 'user' && capture.camera.mirrored === true) {
+      warnings.push('前面カメラで撮った古い写真は左右が逆です。左右を確認してからご説明ください。');
+    }
+    if (warnings.length) {
+      setStatus('err', warnings.join(' '));
+      flashNote(warnings.join(' '));
+    }
     return true;
   } finally { finishPhotoLoad(request); }
 }
@@ -631,7 +686,7 @@ function syncAllControls() {
 }
 
 /** 顔メッシュ・解剖学的構造・2D ワープを準備 */
-function setupFaceModel({ refined = false } = {}) {
+function setupFaceModel({ refined = false, syncScan = true } = {}) {
   const face = state.face;
   let topo = getMeshTopology(face.points);
   if (!topo) {
@@ -648,7 +703,7 @@ function setupFaceModel({ refined = false } = {}) {
   state.warp.warped.height = face.height;
   state.mouth = null;
   try { state.mouth = buildMouth(face.points, topo.mouthRing, face.points.length, face.pxPerMm); } catch (err) { console.warn('口腔メッシュ作成失敗', err); }
-  rebuildModel();
+  rebuildModel({ syncScan });
 }
 
 /**
@@ -686,12 +741,12 @@ function setDepthFusion(record) {
 }
 
 // 写真のスケールだけを補正する。奥行きや頭位を実測に変える機能ではない。
-function setPhotoScale() {
-  const f = state.face, measured = state.analysisOptions.measuredIPD;
+function setPhotoScale(f = state.face, measured = state.analysisOptions.measuredIPD) {
   const hasIris = f.points.length > 473;
   const a = f.points[hasIris ? 468 : 33], b = f.points[hasIris ? 473 : 263];
   const pixels = Math.hypot(a.x - b.x, a.y - b.y);
   if (measured != null && !hasIris) throw new Error('瞳孔を検出できていないため、瞳孔間距離による補正はできません。');
+  if (!(pixels > 0)) throw new Error('目の位置を確認できません。正面の写真をお選びください。');
   f.pxPerMm = pixels / (measured ?? (hasIris ? 63 : 89));
 }
 
@@ -703,7 +758,7 @@ function changeAnalysisOptions(update) {
     setPhotoScale();
     state.mouth = buildMouth(state.face.points, state.topo.mouthRing, state.face.points.length, state.face.pxPerMm);
     rebuildModel();
-  }
+  } else scheduleQuickAnalysis();
 }
 
 function setLipClosure(enabled) {
@@ -713,7 +768,7 @@ function setLipClosure(enabled) {
 }
 
 /** 解剖学的構造と3Dモデルを作り直す（奥行き補正を変えたとき） */
-function rebuildModel() {
+function rebuildModel({ syncScan = true } = {}) {
   const face = state.face;
   state.anatomy = buildAnatomy({
     points: face.points, adjacency: state.adjacency, lips: state.topo.lips, pxPerMm: face.pxPerMm,
@@ -728,7 +783,7 @@ function rebuildModel() {
   applyProfileTransform();
   recompute();
   // 位置合わせ済みの実測スキャンがあれば主画面に重ねる（setFace の clear() で消えるので作り直す）
-  captureUI?.syncScanOverlay?.().catch?.((err) => console.warn('実測スキャンの表示', err));
+  if (syncScan) captureUI?.syncScanOverlay?.().catch?.((err) => console.warn('実測スキャンの表示', err));
 }
 
 let rebuildQueued = false;
@@ -770,6 +825,8 @@ function openWorkspace() {
 }
 
 function closeWorkspace() {
+  if (savingCase) return;
+  analysisUI?.clearPrint();
   cancelPhotoLoads();
   $('workspace').hidden = true;
   $('home').hidden = false;
@@ -1239,8 +1296,7 @@ function recompute() {
     state.rawField = computeField(state.anatomy, state.params, state.ratios);
     state.field = applyLipClosure(state.anatomy, state.rawField, { enabled: state.lipClosure });
     state.metrics = measure(state.anatomy, state.field.dF);
-    viewer.setDisplacement(state.field.d3);
-    viewer.setMorph(state.morphT);
+    viewer.setDisplacement(state.field.d3, state.morphT);
     knobs['mand.auto']?.sync();
     renderReadout();
     scheduleQuickAnalysis();
@@ -1285,7 +1341,7 @@ function scheduleQuickAnalysis() {
 function quickAnalysisHtml() {
   const rows = state.quickAnalysis;
   if (!rows) return '<div class="ro-more ro-dim">主な分析を計算しています…</div>';
-  const unitOf = (u) => (u === 'mm' ? '' : u === 'ratio' ? '' : u);
+  const unitOf = (u) => u === 'ratio' ? '' : u === 'mm' ? ' mm' : u;
   const val = (r, v) => (Number.isFinite(v) ? (r.unit === 'mm' ? fmtNum(v) : v.toFixed(1)) : '—');
   const cells = rows.map((r) => {
     const changed = Number.isFinite(r.delta) && Math.abs(r.delta) >= 0.05;
@@ -1540,9 +1596,13 @@ function bindCompare() {
 }
 
 function openCompare() {
-  renderComparison();
   $('export-status').textContent = '';
   $('compare-dialog').showModal();
+  try { renderComparison(); }
+  catch (err) {
+    $('compare-canvas').width = 0;
+    $('export-status').textContent = err.message;
+  }
 }
 
 function wrapText(ctx, text, maxW) {
@@ -1556,7 +1616,7 @@ function wrapText(ctx, text, maxW) {
 }
 
 function renderComparison() {
-  if (!state.field) return;
+  if (!state.field) throw new Error('顔の表示ができてから、もう一度お試しください。');
   const CW = 560, CH = 700, GAP = 16, HEAD = 64, LABEL = 34;
   const W = CW * 2 + GAP * 3;
   const cnv = $('compare-canvas');
@@ -1572,8 +1632,8 @@ function renderComparison() {
     `調整内容: ${describeParams(state.params).join('、') || 'なし'}`,
     `口唇閉鎖の表示補助: ${state.lipClosure ? 'あり（元写真の開口は保持）' : 'なし'}。寸法は写真からの参考推定です。`,
     `予測変化量（前後）: 上唇 ${n(c.upperLip.ap)}mm、下唇 ${n(c.lowerLip.ap)}mm、軟組織オトガイ ${n(c.pogonion.ap)}mm ／ 上下: メントン ${n(c.menton.v)}mm`,
-    `Eライン: 上唇 ${n(m.eline.before.upper)}→${n(m.eline.after.upper)}mm、下唇 ${n(m.eline.before.lower)}→${n(m.eline.after.lower)}mm ／ 顔面凸度 ${m.convexity.before.toFixed(1)}°→${m.convexity.after.toFixed(1)}°（参考値）`,
-    '※本画像は参考シミュレーションであり、実際の治療結果を保証するものではありません。尾崎矯正歯科クリニック',
+    `Eライン: 上唇 ${n(m.eline.before.upper)}→${n(m.eline.after.upper)}mm、下唇 ${n(m.eline.before.lower)}→${n(m.eline.after.lower)}mm ／ 顔面凸度 ${m.convexity.before?.toFixed(1) ?? '—'}°→${m.convexity.after?.toFixed(1) ?? '—'}°（参考値）`,
+    `※${PATIENT_IMAGE_NOTICE} 尾崎矯正歯科クリニック`,
   ];
   ctx.font = '19px sans-serif';
   const wrapped = texts.flatMap((t) => wrapText(ctx, t, W - GAP * 2));
@@ -1623,18 +1683,20 @@ function renderComparison() {
 }
 
 async function exportComparison() {
-  renderComparison();
-  const cnv = $('compare-canvas');
-  const stamp = new Date().toISOString().slice(0, 10);
-  const filename = `simulation_${state.preset}_${stamp}.png`;
-  const blob = await new Promise((r) => cnv.toBlob(r, 'image/png'));
   const status = $('export-status');
   const btn = $('btn-export');
   btn.disabled = true;
   try {
+    renderComparison();
+    const stamp = new Date().toISOString().slice(0, 10);
+    const filename = `simulation_${state.preset}_${stamp}.png`;
+    const blob = await canvasBlob($('compare-canvas'));
     const result = await saveFile(filename, blob);
     status.textContent = result === 'saved' ? '保存しました' :
       result === 'declined' ? '保存をキャンセルしました' : 'この環境では保存できません';
+  } catch (err) {
+    $('compare-canvas').width = 0;
+    status.textContent = err.message;
   } finally {
     btn.disabled = false;
   }
@@ -1678,7 +1740,9 @@ async function saveFile(filename, data, { distinguishStart = false } = {}) {
 function loadRatios() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (saved && typeof saved === 'object') return { ...DEFAULT_RATIOS, ...saved };
+    if (saved && typeof saved === 'object') {
+      return Object.fromEntries(Object.entries(DEFAULT_RATIOS).map(([id, original]) => [id, isValidRatio(saved[id]) ? saved[id] : original]));
+    }
   } catch { /* 破損時・保存不可時は初期値 */ }
   return { ...DEFAULT_RATIOS };
 }
@@ -1691,6 +1755,7 @@ function saveUi() {
 
 function openSettings() {
   buildRatioTable();
+  $('ratio-status').textContent = '';
   $('csv-result').hidden = true;
   $('settings-dialog').showModal();
 }
@@ -1698,7 +1763,7 @@ function openSettings() {
 function bindSettings() {
   $('btn-settings-home').addEventListener('click', openSettings);
   $('btn-ratio-save').addEventListener('click', () => {
-    readRatioTable();
+    if (!readRatioTable()) return;
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.ratios)); } catch { /* 無視 */ }
     $('settings-dialog').close();
     if (state.anatomy) {
@@ -1728,8 +1793,7 @@ function bindSettings() {
     }
   });
   $('btn-ratio-reset').addEventListener('click', () => {
-    state.ratios = { ...DEFAULT_RATIOS };
-    buildRatioTable();
+    buildRatioTable(DEFAULT_RATIOS);
   });
   $('btn-csv-import').addEventListener('click', () => $('csv-input').click());
   $('csv-input').addEventListener('change', async (e) => {
@@ -1740,20 +1804,28 @@ function bindSettings() {
   });
 }
 
-function buildRatioTable() {
+function buildRatioTable(ratios = state.ratios) {
   const rows = Object.keys(DEFAULT_RATIOS).map((key) => `
     <tr>
       <td>${RATIO_LABELS[key] ?? key}</td>
-      <td><input type="number" step="0.05" id="ratio-${key}" data-ratio="${key}" value="${state.ratios[key]}"></td>
+      <td><input type="number" min="0" max="${MAX_RATIO}" step="any" inputmode="decimal" id="ratio-${key}" data-ratio="${key}" value="${ratios[key]}"></td>
     </tr>`).join('');
   $('ratio-table').innerHTML = `<table class="ratio-grid"><tbody>${rows}</tbody></table>`;
 }
 
 function readRatioTable() {
-  document.querySelectorAll('[data-ratio]').forEach((input) => {
-    const v = parseFloat(input.value);
-    if (Number.isFinite(v)) state.ratios[input.dataset.ratio] = v;
-  });
+  const draft = {};
+  for (const input of document.querySelectorAll('[data-ratio]')) {
+    const value = input.valueAsNumber;
+    if (!isValidRatio(value)) {
+      $('ratio-status').textContent = `${RATIO_LABELS[input.dataset.ratio]}は0〜${MAX_RATIO}の数で入力してください（0.60＝60%）。`;
+      input.focus();
+      return false;
+    }
+    draft[input.dataset.ratio] = value;
+  }
+  state.ratios = draft;
+  return true;
 }
 
 // CSV の「治療:部位」→ 比率キーの対応表
@@ -1781,7 +1853,9 @@ function importCsv(text) {
     const hard = parseFloat(cols[2]);
     const soft = parseFloat(cols[3]);
     if (!key || !Number.isFinite(hard) || !Number.isFinite(soft) || Math.abs(hard) < 0.5) { skipped++; continue; }
-    (groups[key] ??= []).push(Math.abs(soft / hard));
+    const ratio = Math.abs(soft / hard);
+    if (!isValidRatio(ratio)) { skipped++; continue; }
+    (groups[key] ??= []).push(ratio);
   }
   const resultEl = $('csv-result');
   const entries = Object.entries(groups);
@@ -1801,8 +1875,7 @@ function importCsv(text) {
       <span class="hint">スキップ: ${skipped}行</span>
     </div>`;
   $('btn-apply-csv').addEventListener('click', () => {
-    for (const c of computed) state.ratios[c.key] = parseFloat(c.mean.toFixed(2));
-    buildRatioTable();
+    for (const c of computed) $(`ratio-${c.key}`).value = c.mean.toFixed(2);
     resultEl.innerHTML = `<p class="status ok">${computed.length}項目の比率を反映しました。「保存して閉じる」で確定します。</p>`;
   });
 }
@@ -1950,36 +2023,43 @@ function showView(name) {
 }
 
 /** 側貌写真を読み込む（Blob/File）。restore があれば位置などを復元 */
-async function loadProfilePhoto(blob, restore = null, isActive = () => true) {
-  const request = ++profileLoadGeneration, photoRequest = photoLoadGeneration, face = state.face;
-  const current = () => request === profileLoadGeneration && isPhotoLoadCurrent(photoRequest) && state.face === face && isActive();
-  if (!face || !current()) return false;
+async function decodeProfilePhoto(blob, current) {
   let img;
   try {
     img = await loadImageFile(blob);
-    if (!current()) return false;
+    if (!current()) return null;
     const sw = img.width || img.naturalWidth, sh = img.height || img.naturalHeight;
     const k = Math.min(1, MAX_IMAGE_SIZE / Math.max(sw, sh));
     const src = document.createElement('canvas');
     src.width = Math.round(sw * k); src.height = Math.round(sh * k);
     src.getContext('2d').drawImage(img, 0, 0, src.width, src.height);
-    const P = state.profile;
-    P.src = src;
-    P.flip = !!restore?.flip;
-    if (restore) {
-      Object.assign(P, { scale: restore.scale, dy: restore.dy, dz: restore.dz, rot: restore.rot, opacity: restore.opacity ?? 55 });
-    } else {
-      // 最初は写真の中心を顔の中心に置く
-      const n = viewer.baseLocal(168), mm = state.face.pxPerMm;
-      Object.assign(P, { scale: 100, dy: +(-n.y / mm).toFixed(1), dz: +(-n.z / mm).toFixed(1), rot: 0, opacity: 55 });
-    }
-    renderProfileCanvas();
-    updateTabDots();
-    return true;
+    return src;
   } catch (err) {
-    if (!current()) return false;
+    if (!current()) return null;
     throw err;
   } finally { img?.close?.(); }
+}
+
+/** 側貌写真を読み込む（Blob/File）。restore があれば位置などを復元 */
+async function loadProfilePhoto(blob, restore = null, isActive = () => true) {
+  const request = ++profileLoadGeneration, photoRequest = photoLoadGeneration, face = state.face;
+  const current = () => request === profileLoadGeneration && isPhotoLoadCurrent(photoRequest) && state.face === face && isActive();
+  if (!face || !current()) return false;
+  const src = await decodeProfilePhoto(blob, current);
+  if (!src || !current()) return false;
+  const P = state.profile;
+  P.src = src;
+  P.flip = !!restore?.flip;
+  if (restore) {
+    Object.assign(P, { scale: restore.scale, dy: restore.dy, dz: restore.dz, rot: restore.rot, opacity: restore.opacity ?? 55 });
+  } else {
+    // 最初は写真の中心を顔の中心に置く
+    const n = viewer.baseLocal(168), mm = state.face.pxPerMm;
+    Object.assign(P, { scale: 100, dy: +(-n.y / mm).toFixed(1), dz: +(-n.z / mm).toFixed(1), rot: 0, opacity: 55 });
+  }
+  renderProfileCanvas();
+  updateTabDots();
+  return true;
 }
 
 function renderProfileCanvas() {
@@ -2102,10 +2182,12 @@ function onAlignTap(e) {
   else updateAlignBar();
 }
 
-function cancelAlign() {
+function cancelAlign({ restoreOpacity = true } = {}) {
   if (!state.align) return;
-  state.profile.opacity = state.align.prevOpacity;
-  applyProfileTransform();
+  if (restoreOpacity) {
+    state.profile.opacity = state.align.prevOpacity;
+    applyProfileTransform();
+  }
   state.align = null;
   $('align-layer').hidden = true;
   $('align-layer').querySelectorAll('.align-mark').forEach((m) => m.remove());
@@ -2122,6 +2204,14 @@ function finishAlign() {
   const A = state.anatomy, P = state.profile, mm = state.face.pxPerMm;
   const w = P.canvas.width, h = P.canvas.height;
   const photo = state.align.pts.map((p) => [p.px - w / 2, -(p.py - h / 2)]); // (前方, 上)
+  const retry = () => {
+    cancelAlign();
+    flashNote('位置を合わせられませんでした。鼻根・鼻先・オトガイを別々にタップしてください。');
+  };
+  if (photo.length !== 3 || photo.some((p, i) => photo.slice(0, i).some(q => Math.hypot(p[0] - q[0], p[1] - q[1]) < 2))) {
+    retry();
+    return;
+  }
   const k0 = A.depthScale;
   const F0 = (i) => [A.F[i][0], A.F[i][1], A.F[i][2] / k0];
   const pick = (ids) => ids.reduce((b, i) => (F0(i)[2] > F0(b)[2] ? i : b), ids[0]);
@@ -2156,15 +2246,17 @@ function finishAlign() {
   }
   const s = Math.hypot(best.cr, best.ci);
   const rot = Math.atan2(best.ci, best.cr);
-  state.depth = Math.round(best.k * 100);
-  P.scale = +(s * 100).toFixed(1);
-  P.dz = +(best.t[0] / mm).toFixed(1);
-  P.dy = +(best.t[1] / mm).toFixed(1);
-  P.rot = +((rot * 180) / Math.PI).toFixed(1);
-  const prevOpacity = state.align.prevOpacity;
-  state.align.pts = [];
+  const result = { depth: Math.round(best.k * 100), scale: +(s * 100).toFixed(1),
+    dz: +(best.t[0] / mm).toFixed(1), dy: +(best.t[1] / mm).toFixed(1), rot: +(rot * 180 / Math.PI).toFixed(1) };
+  if (!Number.isFinite(best.rms) || PROFILE_PARAMS.some(({ id, min, max }) => Object.hasOwn(result, id) &&
+      (!Number.isFinite(result[id]) || result[id] < min || result[id] > max))) {
+    retry();
+    return;
+  }
   cancelAlign();
-  P.opacity = prevOpacity;
+  const { depth, ...profile } = result;
+  state.depth = depth;
+  Object.assign(P, profile);
   rebuildModel();
   renderDock();
   updateTabDots();
@@ -2188,6 +2280,8 @@ function flashNote(text) {
 // ---------------------------------------------------------------------------
 function bindCases() {
   $('btn-save-case').addEventListener('click', doSaveCase);
+  $('cases-retry').addEventListener('click', refreshCaseList);
+  $('save-dialog').addEventListener('cancel', e => { if (savingCase) e.preventDefault(); });
   refreshCaseList();
 }
 
@@ -2204,6 +2298,11 @@ function openSaveDialog() {
 const toBlob = (canvas, type = 'image/jpeg', q = 0.9) => new Promise((r) => canvas.toBlob(r, type, q));
 
 async function doSaveCase() {
+  if (savingCase || pendingPhotoLoad !== null || !state.face) return;
+  if (Object.values(state.ratios).some(value => !isValidRatio(value))) {
+    $('save-status').textContent = `軟組織反応比率の設定を開き、0〜${MAX_RATIO}の範囲に直してから保存してください（0.60＝60%）。`;
+    return;
+  }
   // 症例番号・院内番号は院内共通の患者キー（Clinic Core 等と同じ形式）。形式が違えば保存せず理由を示す
   const caseNo = normalizeCaseNo($('case-no').value);
   const chartNo = normalizeChartNo($('chart-no').value);
@@ -2214,52 +2313,69 @@ async function doSaveCase() {
   // 直前の入力の案内（形式違い）を消してから保存する。iPad では保存に数秒かかり、古い案内が出たままだと保存できていないように見えた（2026-11-29）
   $('save-status').textContent = '保存しています…';
   const label = $('case-label').value.trim() || `症例 ${new Date().toLocaleString('ja-JP')}`;
-  state.caseLabel = label;
-  state.clinical = clinicalRecord({ ...state.clinical, caseNo: caseNo.value, chartNo: chartNo.value });
+  const clinical = clinicalRecord({ ...state.clinical, caseNo: caseNo.value, chartNo: chartNo.value });
   $('case-no').value = caseNo.value;
   $('chart-no').value = chartNo.value;
   const btn = $('btn-save-case');
-  btn.disabled = true;
+  const dialog = $('save-dialog'), close = dialog.querySelector('[data-close]');
+  savingCase = btn.disabled = close.disabled = true;
+  const { face, photoCanvas } = state;
   try {
     const crop = faceCrop('face', 4 / 5);
     const th = document.createElement('canvas');
     th.width = 96; th.height = 120;
     th.getContext('2d').drawImage(state.photoCanvas, crop.x, crop.y, crop.w, crop.h, 0, 0, 96, 120);
-    const P = state.profile;
-    await saveCase({
+    const { src, canvas, ...profile } = state.profile;
+    const snapshot = {
       label,
-      clinical: structuredClone(state.clinical),
+      clinical,
       capture: structuredClone(state.capture),
       preset: state.preset,
       params: { ...state.params },
       depth: state.depth,
-      photo: await toBlob(state.photoCanvas, 'image/png'),
       originalPhoto: state.originalPhoto,
       faceSnapshot: faceSnapshotForSave(state.face, state.capture.depthFusion),   // 奥行き統合は capture.depthFusion から再適用する
       ratios: { ...state.ratios },
       lipClosure: state.lipClosure,
       analysisOptions: structuredClone(state.analysisOptions),
-      analysis: analysisUI.getReport({ all: true }),
+      analysis: structuredClone(analysisUI.getReport({ all: true })),
       thumb: th.toDataURL('image/jpeg', 0.8),
-      profile: P.src ? { photo: await toBlob(P.src), flip: P.flip, scale: P.scale, dy: P.dy, dz: P.dz, rot: P.rot, opacity: P.opacity } : null,
-    });
+    };
     state.caseLabel = label;
-    $('save-dialog').close();
-    flashNote(`「${label}」を保存しました（この端末内）`);
+    state.clinical = clinical;
+    const photo = await toBlob(photoCanvas, 'image/png');
+    const side = src ? await toBlob(src) : null;
+    if (!photo?.size || (src && !side?.size)) throw new Error('写真を保存用に変換できませんでした。');
+    await saveCase({ ...snapshot, photo, profile: src ? { ...profile, photo: side } : null });
+    if (state.face === face) {
+      dialog.close();
+      flashNote(`「${label}」を保存しました（この端末内）`);
+    }
     refreshCaseList();
   } catch (err) {
     console.error(err);
-    $('save-status').textContent = 'この環境では保存できませんでした（プライベートブラウズでは保存できないことがあります）。';
+    if (state.face === face) $('save-status').textContent = err.message === '写真を保存用に変換できませんでした。'
+      ? err.message : '保存できませんでした。端末の空き容量とブラウザの設定をご確認ください。';
   } finally {
-    btn.disabled = false;
+    savingCase = btn.disabled = close.disabled = false;
   }
 }
 
 async function refreshCaseList() {
-  let cases = [];
-  try { cases = await listCases(); } catch { $('cases-card').hidden = true; return; }
   const list = $('case-list');
   $('cases-card').hidden = false;
+  let cases;
+  try {
+    cases = await listCases();
+    $('cases-retry').hidden = true;
+    $('cases-read-error').textContent = '';
+  } catch (err) {
+    list.replaceChildren();
+    if ($('case-count')) $('case-count').textContent = '';
+    $('cases-retry').hidden = false;
+    $('cases-read-error').textContent = `症例台帳を読めませんでした。${String(err?.message || '').slice(0, 120)}`;
+    return;
+  }
   const total = cases.length;
   storageGuard?.refresh(cases).catch((e) => console.error(e));   // 絞り込む前の全症例で、最後のバックアップのあとの保存を数える
   if (clinicalUI) cases = clinicalUI.filterCases(cases);
@@ -2296,11 +2412,13 @@ async function refreshCaseList() {
 
 async function openCase(id) {
   const request = beginPhotoLoad();
+  if (request === null) return false;
   try {
     const rec = await getCase(id);
     if (!isPhotoLoadCurrent(request) || !rec) return false;
     setStatus('busy', `「${rec.label}」を開いています…`);
-    return await loadPhotoFile(rec.photo, rec, request);
+    const front = rec.photo?.size ? rec.photo : rec.faceSnapshot && rec.originalPhoto?.size ? rec.originalPhoto : rec.photo;
+    return await loadPhotoFile(front, rec, request);
   } catch (err) {
     if (!isPhotoLoadCurrent(request)) return false;
     console.error(err);

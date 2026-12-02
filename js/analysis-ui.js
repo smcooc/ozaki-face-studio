@@ -1,7 +1,7 @@
 import { faceSnapshotForSave } from './studio-data.js';
 // 分析・印刷・保存の画面。患者データはメモリと端末内ファイルだけで扱う。
 import { analyzeFace, ANALYSIS_METHODS, REFERENCE_SETS, ANALYSIS_SOURCES } from './analysis.js';
-import { buildExportModel, createGlb, createPly, landmarksCsv, createCaseBlob, canvasBlob, analysisCsv } from './exports.js';
+import { buildExportModel, createGlb, createPly, landmarksCsv, createCaseBlob, canvasBlob, analysisCsv, labelPredictionImage } from './exports.js';
 import { standardizedRows, standardTableHtml, polygonSvg, profilogramSvg, chartReportHtml, SD_NOTICE, PROFILE_NOTICE, SCAN_PROFILE_NOTICE, profileNotice } from './analysis-charts.js';
 import { snapLandmarks, transferDisplacement, modelFrameFromF, fFromModelFrame, fitAtScale } from './scan-fit.js';
 
@@ -28,6 +28,21 @@ export function createAnalysisUI({ getState, getViewer, saveFile, changeOptions,
   const methods = list(ANALYSIS_METHODS), references = list(REFERENCE_SETS), sources = list(ANALYSIS_SOURCES);
   let lastReport = null;
   let reportPhoto = null;
+  let printFace = null;
+  function clearPrint() {
+    printFace = null;
+    const report = $('print-report');
+    report.hidden = true;
+    report.replaceChildren();
+  }
+  window.addEventListener('beforeprint', () => {
+    if (!printFace || printFace !== getState().face) clearPrint();
+  });
+  window.addEventListener('afterprint', () => {
+    const reopen = printFace && printFace === getState().face;
+    clearPrint();
+    if (reopen && !$('analysis-dialog').open) $('analysis-dialog').showModal();
+  });
   const displayFilter = { query: '', mode: 'all' };
   let clearingManualId = null;
   let chartView = 'standard';
@@ -361,11 +376,14 @@ export function createAnalysisUI({ getState, getViewer, saveFile, changeOptions,
   $('analysis-print').addEventListener('click', () => {
     const report = $('print-report');
     try {
-      report.innerHTML = reportHtml(); report.hidden = false;
+      clearPrint();
+      if (!getState().face) return;
+      report.innerHTML = reportHtml();
+      printFace = getState().face;
+      report.hidden = false;
       $('analysis-dialog').close();
-      window.addEventListener('afterprint', () => { report.hidden = true; if (!$('analysis-dialog').open) $('analysis-dialog').showModal(); }, { once: true });
       window.print();
-    } catch (e) { $('analysis-status').textContent = '印刷を開けませんでした。「レポート保存」で保存し、Safari・PCのブラウザで印刷してください。'; if (!$('analysis-dialog').open) $('analysis-dialog').showModal(); }
+    } catch (e) { clearPrint(); $('analysis-status').textContent = '印刷を開けませんでした。「レポート保存」で保存し、Safari・PCのブラウザで印刷してください。'; if (!$('analysis-dialog').open) $('analysis-dialog').showModal(); }
   });
 
   document.querySelectorAll('[data-export-format]').forEach(button => button.addEventListener('click', async () => {
@@ -392,7 +410,8 @@ export function createAnalysisUI({ getState, getViewer, saveFile, changeOptions,
           : kind === 'profile-view' ? getViewer().snapshot({ view: 'profile-r', morphT: stage === 'before' ? 0 : 1, width: 900, height: 1125, ghost: false })
             : kind === 'profile-photo' ? s.profile.src : s.photoCanvas;
         if (!canvas) throw new Error('写真がありません');
-        blob = await canvasBlob(canvas); extension = 'png';
+        blob = await canvasBlob(['image', 'profile-view'].includes(kind) ? labelPredictionImage(canvas, stage) : canvas);
+        extension = 'png';
       }
       await save(blob, `ozaki-${kind}-${['glb', 'ply', 'image', 'profile-view'].includes(kind) ? stage + '-' : ''}${stamp()}.${extension}`, output);
     } catch (e) { console.error(e); output.textContent = '保存できませんでした。保存する写真・形状と端末の空き容量を確認してください。'; }
@@ -406,5 +425,5 @@ export function createAnalysisUI({ getState, getViewer, saveFile, changeOptions,
     await importCase(file);
   });
 
-  return { open, openExport, refresh, sync, getReport, reportHtml };
+  return { open, openExport, refresh, sync, getReport, reportHtml, clearPrint };
 }

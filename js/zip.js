@@ -19,6 +19,8 @@ export function crc32(bytes, seed = 0) {
 
 const SIG_LOCAL = 0x04034b50, SIG_CENTRAL = 0x02014b50, SIG_EOCD = 0x06054b50;
 const MAX_TOTAL = 2 * 1024 * 1024 * 1024 - 1;   // 合計 2GB 未満（ZIP64 を使わない範囲）
+const MAX_DIRECTORY_BYTES = 16 * 1024 * 1024;
+const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
 // EOCD の件数 0xFFFF は ZIP64 の印（APPNOTE 4.4.21・4.4.22）。readZip もそれを ZIP64 として拒否するため、書き出しは 65534 件まで。
 const MAX_ENTRIES = 0xffff - 1;
 const MAX_NAME = 512;
@@ -98,10 +100,25 @@ export async function createZip(entries, { date = new Date() } = {}) {
   return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
 }
 
-async function inflateRaw(bytes) {
+async function inflateRaw(bytes, expected) {
   if (typeof DecompressionStream !== 'function') throw new Error('この環境では圧縮された ZIP を展開できません。無圧縮の ZIP を使ってください。');
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const out = new Uint8Array(expected);
+  let offset = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (offset + value.byteLength > expected) throw new Error('ZIP を展開した大きさが目次の記録を超えました。');
+      out.set(value, offset);
+      offset += value.byteLength;
+    }
+    if (offset !== expected) throw new Error('ZIP の項目サイズが一致しません。');
+    return out;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 
 /**
@@ -127,6 +144,7 @@ const le = (bytes) => { const view = new DataView(bytes.buffer, bytes.byteOffset
 export async function openZip(input) {
   const src = await zipSource(input);
   if (src.size < 22) throw new Error('ZIP ファイルではありません。');
+  if (src.size > MAX_TOTAL) throw new Error('ZIP の合計サイズが上限を超えています。');
   // EOCD はコメント（最大 0xFFFF バイト）の前にあるので、末尾 22+0xFFFF バイトだけを読んで後ろから探す。
   const tailStart = Math.max(0, src.size - 22 - 0xffff);
   const tail = await src.read(tailStart, src.size), t = le(tail);
@@ -138,10 +156,11 @@ export async function openZip(input) {
   const count = t.u16(at + 10), centralSize = t.u32(at + 12), centralStart = t.u32(at + 16);
   if (count === 0xffff || centralSize === 0xffffffff || centralStart === 0xffffffff) throw new Error('ZIP64 形式には対応していません。');
   if (t.u16(at + 8) !== count || centralStart + centralSize > eocd) throw new Error('ZIP の目次が壊れています。');
-  // 目次は centralStart から EOCD の手前まで（従来どおり、centralSize ではなく EOCD の位置を境界にする）。
-  const dir = await src.read(centralStart, eocd), d = le(dir);
+  if (centralSize > MAX_DIRECTORY_BYTES) throw new Error('ZIP の目次が大きすぎます。');
+  const dir = await src.read(centralStart, centralStart + centralSize), d = le(dir);
   const entries = [];
-  let p = 0;
+  const names = new Set();
+  let p = 0, expandedTotal = 0;
   for (let i = 0; i < count; i++) {
     if (p + 46 > dir.length || d.u32(p) !== SIG_CENTRAL) throw new Error('ZIP の目次が壊れています。');
     const flags = d.u16(p + 8), method = d.u16(p + 10), checksum = d.u32(p + 16), compressedSize = d.u32(p + 20), size = d.u32(p + 24);
@@ -151,9 +170,16 @@ export async function openZip(input) {
     p += 46 + nameLength + extraLength + commentLength;
     if (name.endsWith('/') && size === 0) continue;   // フォルダ項目
     validateZipPath(name);
+    if (names.has(name)) throw new Error(`ZIP 内でファイル名が重複しています: ${name}`);
+    names.add(name);
     if (flags & 0x0001) throw new Error('暗号化された ZIP には対応していません。');
     if (compressedSize === 0xffffffff || size === 0xffffffff) throw new Error('ZIP64 形式には対応していません。');
-    const read = async () => {
+    expandedTotal += size;
+    if (expandedTotal > MAX_TOTAL) throw new Error('ZIP を展開した合計サイズが上限を超えています。');
+    const read = async (maxBytes = MAX_ENTRY_BYTES) => {
+      const limit = Math.min(MAX_ENTRY_BYTES, maxBytes);
+      if (size > limit || compressedSize > limit + 1024 * 1024) throw new Error(`ZIP の項目が大きすぎます: ${name}`);
+      if (method === 0 && compressedSize !== size) throw new Error(`ZIP の項目サイズが一致しません: ${name}`);
       if (localOffset + 30 > centralStart) throw new Error(`ZIP の項目が壊れています: ${name}`);
       const local = le(await src.read(localOffset, localOffset + 30));
       if (local.u32(0) !== SIG_LOCAL) throw new Error(`ZIP の項目が壊れています: ${name}`);
@@ -161,8 +187,8 @@ export async function openZip(input) {
       if (dataStart + compressedSize > centralStart) throw new Error(`ZIP の項目が壊れています: ${name}`);
       const stored = await src.read(dataStart, dataStart + compressedSize);
       let data;
-      if (method === 0) { if (compressedSize !== size) throw new Error(`ZIP の項目サイズが一致しません: ${name}`); data = stored; }
-      else if (method === 8) data = await inflateRaw(stored);
+      if (method === 0) data = stored;
+      else if (method === 8) data = await inflateRaw(stored, size);
       else throw new Error(`対応していない圧縮方式です（${method}）: ${name}`);
       if (data.length !== size || crc32(data) !== checksum) throw new Error(`ZIP の内容が壊れています（CRC 不一致）: ${name}`);
       return data;

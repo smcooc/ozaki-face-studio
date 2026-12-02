@@ -41,7 +41,8 @@ export function vaultFolderName(record) {
 
 /** 保存するときの ZIP ファイル名（症例番号または症例IDと日付だけ）。 */
 export function vaultHandoffFileName(record) {
-  return `vault-${vaultFolderName(record)}-photo_face-${localDate(finite(record?.savedAt) ? record.savedAt : Date.now())}.zip`;
+  const captured = Date.parse(record?.capture?.camera?.takenAt);
+  return `vault-${vaultFolderName(record)}-photo_face-${finite(captured) ? localDate(captured) : 'unknown'}.zip`;
 }
 
 /**
@@ -51,27 +52,30 @@ export function vaultHandoffFileName(record) {
 export async function createVaultHandoff(record, { now = new Date() } = {}) {
   if (!record || typeof record !== 'object') throw new Error('症例がありません。');
   const c = record.clinical || {};
-  const takenOn = localDate(finite(record.savedAt) ? record.savedAt : now.getTime());
+  const captured = Date.parse(record.capture?.camera?.takenAt);
+  const takenOn = finite(captured) ? localDate(captured) : '';
   const folder = vaultFolderName(record);
   const photos = [];
   const original = record.originalPhoto instanceof Blob && EXT[record.originalPhoto.type] ? record.originalPhoto : null;
   const front = original || (record.photo instanceof Blob && EXT[record.photo.type] ? record.photo : null);
   if (front) photos.push({ slot: 'front', blob: front, origin: original ? 'camera-original' : 'processed-png' });
   for (const slot of Object.keys(CAPTURE_SLOTS)) {
-    const blob = record.capture?.photos?.[slot];
+    const blob = record.capture?.originalPhotos?.[slot] || record.capture?.photos?.[slot];
     if (slot !== 'front' && blob instanceof Blob && EXT[blob.type]) photos.push({ slot, blob, origin: 'camera-original' });
   }
   if (!photos.length) throw new Error('保管庫へ渡せる写真（JPEG/PNG など）がありません。');
   const files = [];
   for (const p of photos) {
-    const name = `${VAULT_KIND}_${takenOn}_${p.slot}.${EXT[p.blob.type]}`;
+    const name = `${VAULT_KIND}_${takenOn || 'unknown'}_${p.slot}.${EXT[p.blob.type]}`;
     files.push({ name, slot: p.slot, sha256: await sha256Hex(p.blob), bytes: p.blob.size, mime: p.blob.type, origin: p.origin });
   }
   const manifest = {
     schema: VAULT_SCHEMA, case_no: normalizeCaseNo(c.caseNo).value, chart_no: normalizeChartNo(c.chartNo).value,
     clinic: Object.hasOwn(CLINICS, c.clinic) ? c.clinic : '', case_uid: text(c.caseUid, 100),
-    taken_on: takenOn, taken_on_basis: 'face-studio-saved-at', kind: VAULT_KIND, timepoint: '', files, source: 'ooc-face-studio',
-    note: '撮影日は Face Studio の症例保存日（撮影日の入力項目は未設定）。時期（timepoint）は保管庫側で設定する。氏名・患者ID・症例名は含めない。自動送信はしない。',
+    taken_on: takenOn, taken_on_basis: takenOn ? 'camera' : 'unknown',
+    saved_at: finite(record.savedAt) ? new Date(record.savedAt).toISOString() : '',
+    kind: VAULT_KIND, timepoint: '', files, source: 'ooc-face-studio',
+    note: '撮影日はカメラの記録を使用します。空欄は撮影日不明です。時期（timepoint）は保管庫側で設定します。',
     created_at: now.toISOString(),
   };
   const json = JSON.stringify(manifest, null, 2);

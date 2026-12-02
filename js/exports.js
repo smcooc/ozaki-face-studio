@@ -5,12 +5,29 @@ import { parseScan } from './scan-ply.js';
  * 写真・推定顔表面・検出点・分析・症例を、通信せず端末内で汎用形式にする。
  * GLBは標準のm、PLY/CSVは推定mm。写真からの開いた表面であり、頭蓋スキャンではない。
  */
-import { PARAMS, DEFAULT_RATIOS } from './simulation.js';
+import { PARAMS, DEFAULT_RATIOS, isValidRatio, MAX_RATIO } from './simulation.js';
 import { standardizedScore } from './analysis-charts.js';
 
 export const CASE_FORMAT = 'ozaki-facial-simulator-case';
 const CASE_VERSION = 1;
-const MAX_CASE_BYTES = 100 * 1024 * 1024;
+export const MAX_CASE_BYTES = 100 * 1024 * 1024;
+export const PATIENT_IMAGE_NOTICE = '参考の予測です。実際の治療結果を保証するものではありません。本アプリは医療機器ではありません。';
+
+export function labelPredictionImage(source, stage) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(900, source.width);
+  canvas.height = source.height + 100;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(source, (canvas.width - source.width) / 2, 0);
+  ctx.fillStyle = '#17232c';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.fillText(stage === 'before' ? '術前（表示用）' : 'シミュレーション後', 24, source.height + 38);
+  ctx.font = '18px sans-serif';
+  ctx.fillText(PATIENT_IMAGE_NOTICE, 24, source.height + 72, canvas.width - 48);
+  return canvas;
+}
 const MODEL_NOTICE = '正面写真から推定した開いた顔表面。実測3Dスキャン、頭蓋骨・歯列・完全な頭部のモデルではありません。治療結果を保証する医療機器ではありません。';
 // 位置合わせ済みの実測スキャンを GLB/PLY/再開用 JSON に含めるときの上限（validateSnapshot の positions ≤ 30000・indices ≤ 100000 に合わせる）
 const SCAN_EXPORT_MAX_VERTICES = 10000, SCAN_EXPORT_MAX_INDICES = 100000;
@@ -62,7 +79,7 @@ export function buildExportModel({ viewer, pxPerMm, stage = 'after', includeCont
   // 位置合わせ済みの実測スキャン（viewer.setScanOverlay）。術後は顔モデルの変位を写したもの。
   // 上限（頂点 10,000・三角形番号 100,000）を超えるときは均等に間引き、面を省いた点群として出す。
   let measuredScan = null;
-  const overlay = includeScan ? viewer.scanOverlay : null;
+  const overlay = includeScan ? (viewer.scanOverlayForExport?.() ?? viewer.scanOverlay) : null;
   if (overlay?.base && Number.isInteger(overlay.count) && overlay.count >= 3) {
     const count = overlay.count, indexCount = overlay.indices ? overlay.indices.length : 0;
     const step = Math.max(1, Math.ceil(count / SCAN_EXPORT_MAX_VERTICES));
@@ -256,46 +273,69 @@ export function analysisCsv(analysis, { label = '', fieldMode = 'display', scale
   return csvBlob(rows);
 }
 
-async function encodePhoto(blob) {
+async function encodePhoto(blob, attachment = null) {
   if (!(blob instanceof Blob) || !['image/png', 'image/jpeg', 'image/webp'].includes(blob.type)) throw new Error('写真の形式が対応していません。PNG・JPEG・WebPを使用してください。');
+  return encodeBinary(blob, attachment);
+}
+
+async function encodeBinary(blob, attachment) {
+  if (attachment) return { mimeType: blob.type, byteLength: blob.size, attachment: attachment(blob) };
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = '';
   for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
   return { mimeType: blob.type, base64: btoa(binary), byteLength: bytes.length };
 }
 
-function decodePhoto(photo) {
-  if (!photo || !['image/png', 'image/jpeg', 'image/webp'].includes(photo.mimeType) || typeof photo.base64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(photo.base64)) throw new Error('症例の写真データが不正です。');
-  const binary = atob(photo.base64);
-  if (!binary.length || binary.length > MAX_CASE_BYTES || (photo.byteLength !== undefined && photo.byteLength !== binary.length)) throw new Error('症例の写真サイズが不正です。');
-  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+async function decodePhoto(photo, attachment) {
+  if (!photo || !['image/png', 'image/jpeg', 'image/webp'].includes(photo.mimeType)) throw new Error('症例の写真データが不正です。');
+  let blob;
+  if (photo.attachment != null) {
+    if (!attachment) throw new Error('ZIPの中の写真です。元のZIPをバックアップから復元してください。');
+    blob = await attachment(photo.attachment, photo.byteLength, MAX_CASE_BYTES);
+  } else {
+    if (typeof photo.base64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(photo.base64)) throw new Error('症例の写真データが不正です。');
+    const binary = atob(photo.base64);
+    blob = new Blob([Uint8Array.from(binary, c => c.charCodeAt(0))], { type: photo.mimeType });
+  }
+  if (!blob.size || blob.size > MAX_CASE_BYTES || (photo.byteLength !== undefined && photo.byteLength !== blob.size)) throw new Error('症例の写真サイズが不正です。');
+  const bytes = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
   const png = bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v);
   const jpeg = bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
   const webp = bytes.length >= 12 && String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP';
   if (!(photo.mimeType === 'image/png' && png || photo.mimeType === 'image/jpeg' && jpeg || photo.mimeType === 'image/webp' && webp)) throw new Error('症例の写真形式と内容が一致しません。');
-  return new Blob([bytes], { type: photo.mimeType });
+  return blob.slice(0, blob.size, photo.mimeType);
 }
 
 /** 旧版（2026-10-21 以前）の再開用 JSON 検証が知らない比率キー。既定値のままなら書き出さない */
 const NEW_RATIO_KEYS = ['zygoma_per_boneMove'];
 
 /** 元写真・設定・解析結果・術前後の推定座標を1つのJSONにする。 */
+function validateRatios(input) {
+  const ratios = { ...DEFAULT_RATIOS };
+  for (const [id, value] of Object.entries(input ?? {})) {
+    if (!own(DEFAULT_RATIOS, id) || !isValidRatio(value)) throw new Error(`軟組織の反応比率が不正です。0〜${MAX_RATIO}の数で入力してください（0.60＝60%）。`);
+    ratios[id] = value;
+  }
+  return ratios;
+}
+
 export async function createCaseBlob({ label = '', preset = 'none', params, depth = 100, ratios = DEFAULT_RATIOS,
   lipClosure = null, photoCanvas, originalPhotoBlob = null, profile = null, face = null, field = null, model = null,
-  analysis = null, analysisOptions = null, clinical = null, capture = null }) {
+  analysis = null, analysisOptions = null, clinical = null, capture = null }, { attachment = null } = {}) {
   // 初期値のままの調整値は書き出さない。読込側は初期値で補うため同じ状態に戻り、新しい版で増えた項目を
   // 知らない旧版のアプリ（設置済みの Windows 版など）でも、その項目を触っていなければ開ける。
   const changedParams = Object.fromEntries(Object.entries(params || {}).filter(([id, v]) => !(own(PARAMS, id) && v === PARAMS[id].def)));
   // 比率も同じ考え方: 2026-10-21 以降に増えた比率（旧版が知らないキー）は既定値のままなら書き出さない。
   // 読込側は DEFAULT_RATIOS で補う。既存 11 キーは従来どおり常に書き出す（将来既定値が変わっても値を保つ）。
   const savedRatios = Object.fromEntries(Object.entries(ratios || {}).filter(([k, v]) => !(NEW_RATIO_KEYS.includes(k) && v === DEFAULT_RATIOS[k])));
+  validateRatios(savedRatios);
   const data = { format: CASE_FORMAT, version: CASE_VERSION, createdAt: new Date().toISOString(), notice: MODEL_NOTICE,
     label, preset, params: changedParams, depth, ratios: savedRatios, lipClosure: closureOptions(lipClosure), analysisOptions,
-    clinical: clinical ? clinicalRecord(clinical) : null, capture: await encodeCapture(capture),
-    photo: await encodePhoto(await canvasBlob(photoCanvas)),
-    originalPhoto: originalPhotoBlob && ['image/png', 'image/jpeg', 'image/webp'].includes(originalPhotoBlob.type) ? await encodePhoto(originalPhotoBlob) : null,
+    clinical: clinical ? clinicalRecord(clinical) : null, capture: await encodeCapture(capture, attachment),
+    photo: await encodePhoto(await canvasBlob(photoCanvas), attachment),
+    originalPhoto: originalPhotoBlob && ['image/png', 'image/jpeg', 'image/webp'].includes(originalPhotoBlob.type) ? await encodePhoto(originalPhotoBlob, attachment) : null,
     originalPhotoNote: originalPhotoBlob && !['image/png', 'image/jpeg', 'image/webp'].includes(originalPhotoBlob.type) ? '撮影元形式は非対応のため処理用PNGを保存。元ファイルは別途保存してください。' : null,
-    profile: profile?.src ? { photo: await encodePhoto(await canvasBlob(profile.src)), ...Object.fromEntries(['flip', 'scale', 'dy', 'dz', 'rot', 'opacity'].map((k) => [k, profile[k]])) } : null,
+    profile: profile?.src ? { photo: await encodePhoto(await canvasBlob(profile.src), attachment), ...Object.fromEntries(['flip', 'scale', 'dy', 'dz', 'rot', 'opacity'].map((k) => [k, profile[k]])) } : null,
     snapshot: { face, field: field ? { d3: field.d3, d2: field.d2, dF: field.dF, autoRotDeg: field.autoRotDeg, lipClosure: field.lipClosure } : null, model, analysis },
     restoreNote: '処理用写真・平滑化済みの検出点・設定を保存。再読込時は保存した検出点を利用し、深度の再平滑化は行わない。治療計算は現在の版を使うため、版の違いにより結果が変わることがあります。',
   };
@@ -341,7 +381,7 @@ function validateSnapshot(snapshot, face) {
 }
 
 /** 読み込むのは既知のデータ項目のみ。URL・HTML・コードは実行しない。 */
-export async function parseCaseFile(file) {
+export async function parseCaseFile(file, { attachment = null } = {}) {
   if (file instanceof Blob && file.size > MAX_CASE_BYTES) throw new Error('症例ファイルは100MB以下にしてください。');
   const text = typeof file === 'string' ? file : await file.text();
   if (text.length > MAX_CASE_BYTES) throw new Error('症例ファイルは100MB以下にしてください。');
@@ -360,11 +400,7 @@ export async function parseCaseFile(file) {
     params[id] = value;
   }
   if (!finite(data.depth) || data.depth < 50 || data.depth > 200) throw new Error('奥行き補正が不正です。');
-  const ratios = { ...DEFAULT_RATIOS };
-  if (data.ratios) for (const [id, value] of Object.entries(data.ratios)) {
-    if (!own(DEFAULT_RATIOS, id) || !finite(value) || value < 0 || value > 5) throw new Error('軟組織の反応比率が不正です。');
-    ratios[id] = value;
-  }
+  const ratios = validateRatios(data.ratios);
   const closure = closureOptions(data.lipClosure);
   const lipClosure = closure ? { enabled: closure.enabled === true, strength: finite(closure.strength) ? Math.min(1, Math.max(0, closure.strength)) : 1 } : null;
   const options = data.analysisOptions || {};
@@ -386,7 +422,7 @@ export async function parseCaseFile(file) {
     measuredIPD: finite(options.measuredIPD) && options.measuredIPD >= 20 && options.measuredIPD <= 100 ? options.measuredIPD : null };
   let profile = null;
   if (data.profile) {
-    profile = { photo: decodePhoto(data.profile.photo), flip: data.profile.flip === true };
+    profile = { photo: await decodePhoto(data.profile.photo, attachment), flip: data.profile.flip === true };
     const limits = { scale: [20, 400], dy: [-120, 120], dz: [-120, 120], rot: [-30, 30], opacity: [0, 100] };
     for (const [key, [min, max]] of Object.entries(limits)) {
       if (!finite(data.profile[key]) || data.profile[key] < min || data.profile[key] > max) throw new Error('側貌合わせの設定が不正です。');
@@ -394,37 +430,68 @@ export async function parseCaseFile(file) {
     }
   }
   const faceSnapshot = data.snapshot?.face ? validateFaceSnapshot(data.snapshot.face) : null;
+  if (faceSnapshot && faceSnapshot.points.length <= 473 && analysisOptions.measuredIPD != null) {
+    throw new Error('瞳孔の検出点がないため、記録された瞳孔間距離では再開できません。');
+  }
   const snapshot = validateSnapshot(data.snapshot, faceSnapshot);
   return { label: typeof data.label === 'string' ? data.label.slice(0, 250) : '', preset: typeof data.preset === 'string' ? data.preset.slice(0, 100) : 'none',
-    params, depth: data.depth, ratios, lipClosure, analysisOptions, photo: decodePhoto(data.photo),
-    originalPhotoBlob: data.originalPhoto ? decodePhoto(data.originalPhoto) : null, profile,
-    clinical: clinicalRecord(data.clinical || {}), capture: decodeCapture(data.capture),
+    params, depth: data.depth, ratios, lipClosure, analysisOptions, photo: await decodePhoto(data.photo, attachment),
+    originalPhotoBlob: data.originalPhoto ? await decodePhoto(data.originalPhoto, attachment) : null, profile,
+    clinical: clinicalRecord(data.clinical || {}), capture: await decodeCapture(data.capture, attachment),
     faceSnapshot, snapshot, restoredFrom: { format: CASE_FORMAT, version: CASE_VERSION, createdAt: data.createdAt } };
 }
 
-async function encodeCapture(capture) {
+async function encodeCapture(capture, attachment) {
   if (!capture) return null;
   const c = validateCapture(capture), photos = {};
-  for (const [key, blob] of Object.entries(c.photos)) photos[key] = await encodePhoto(blob);
+  for (const [key, blob] of Object.entries(c.photos)) photos[key] = await encodePhoto(blob, attachment);
+  const originalPhotos = {};
+  for (const [key, blob] of Object.entries(c.originalPhotos || {})) originalPhotos[key] = await encodeBinary(blob, attachment);
   let scan = null;
-  if (c.scan) {
+  if (c.scan && attachment) {
+    const { blob, name, source, unit, fit } = c.scan;
+    scan = { name, source, unit, fit, byteLength: blob.size, attachment: attachment(blob) };
+  } else if (c.scan) {
     const bytes = new Uint8Array(await c.scan.blob.arrayBuffer());
     let binary=''; for(let i=0;i<bytes.length;i+=32768) binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
     // fit（ozaki-scan-fit/1）は顔モデルへの位置合わせ。旧版のアプリは知らないキーとして無視する
     scan={name:c.scan.name,source:c.scan.source,unit:c.scan.unit,base64:btoa(binary),byteLength:bytes.length,fit:c.scan.fit?plainCopy(c.scan.fit):null};
   }
-  return { photos, trace:c.trace, scan, depthFusion:c.depthFusion?plainCopy(c.depthFusion):null };
+  return { photos, originalPhotos, trace:c.trace, scan, depthFusion:c.depthFusion?plainCopy(c.depthFusion):null, camera:c.camera };
 }
-function decodeCapture(input) {
+async function decodeCapture(input, attachment) {
   if (!input) return validateCapture();
-  const photos={}; for(const key of Object.keys(CAPTURE_SLOTS)) if(input.photos?.[key]) photos[key]=decodePhoto(input.photos[key]);
+  const photos={}; for(const key of Object.keys(CAPTURE_SLOTS)) if(input.photos?.[key]) photos[key]=await decodePhoto(input.photos[key], attachment);
+  const originalPhotos = {}, limit = 40 * 1024 * 1024;
+  for (const key of Object.keys(photos)) {
+    const raw = input.originalPhotos?.[key];
+    if (!raw) continue;
+    if (!Number.isSafeInteger(raw.byteLength) || raw.byteLength < 1 || raw.byteLength > limit) throw new Error('追加写真の原本サイズが不正です。');
+    const mime = typeof raw.mimeType === 'string' && /^image\/[a-z0-9.+-]+$/.test(raw.mimeType) ? raw.mimeType : '';
+    let blob;
+    if (raw.attachment != null && attachment) blob = await attachment(raw.attachment, raw.byteLength, limit);
+    else {
+      if (typeof raw.base64 !== 'string' || raw.base64.length !== Math.ceil(raw.byteLength / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(raw.base64)) {
+        throw new Error('追加写真の原本データが不正です。');
+      }
+      blob = new Blob([Uint8Array.from(atob(raw.base64), c => c.charCodeAt(0))]);
+    }
+    if (blob.size !== raw.byteLength) throw new Error('追加写真の原本サイズが不正です。');
+    originalPhotos[key] = blob.slice(0, blob.size, mime);
+  }
   let scan=null;
   if(input.scan) {
     const s=input.scan;
-    if(typeof s.base64!=='string'||s.base64.length>56*1024*1024||!/^[A-Za-z0-9+/]*={0,2}$/.test(s.base64)) throw new Error('スキャンの保存形式が不正です。');
-    const binary=atob(s.base64);if(binary.length!==s.byteLength||binary.length>40*1024*1024)throw new Error('スキャンのサイズが不正です。');
-    const bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));parseScan(bytes.buffer,typeof s.name==='string'?s.name:'');
-    scan={blob:new Blob([bytes],{type:'application/octet-stream'}),name:s.name,source:s.source,unit:s.unit,fit:s.fit??null};
+    let blob;
+    if (s.attachment != null && attachment) blob = await attachment(s.attachment, s.byteLength, limit);
+    else {
+      if(typeof s.base64!=='string'||s.base64.length>56*1024*1024||!/^[A-Za-z0-9+/]*={0,2}$/.test(s.base64)) throw new Error('スキャンの保存形式が不正です。');
+      const binary = atob(s.base64);
+      blob = new Blob([Uint8Array.from(binary, c => c.charCodeAt(0))], { type:'application/octet-stream' });
+    }
+    if (blob.size !== s.byteLength || blob.size > limit) throw new Error('スキャンのサイズが不正です。');
+    parseScan(await blob.arrayBuffer(), typeof s.name === 'string' ? s.name : '');
+    scan={blob,name:s.name,source:s.source,unit:s.unit,fit:s.fit??null};
   }
-  return validateCapture({photos,trace:input.trace,scan,depthFusion:input.depthFusion??null});
+  return validateCapture({photos,originalPhotos,trace:input.trace,scan,depthFusion:input.depthFusion??null,camera:input.camera});
 }

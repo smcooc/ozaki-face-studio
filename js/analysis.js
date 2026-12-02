@@ -91,6 +91,10 @@ const perpendicularDepth = (p, a, b) => {
 const computed = (id, label, methodIds, plane, unit, landmarks, definition, calc, sourceIds = []) => ({ id, label, methodIds, plane, unit, landmarks, definition, calc, sourceIds });
 const unavailable = (id, label, methodIds, unit, reason, sourceIds = []) => ({ id, label, methodIds, plane: 'profile', unit, landmarks: [], definition: label, reason, sourceIds });
 const lengths = (a, b) => p => p[b][1] - p[a][1];
+export function signedFacialConvexity(g, sn, pog) {
+  const a = angle(g, sn, pog), d = signedLine(sn, g, pog);
+  return a === null || d === null ? null : (180 - a) * Math.sign(d);
+}
 const metrics = [
   computed('elineUpper', '上唇–Eライン', ['ricketts'], 'profile', 'mm', ['Prn', 'Pog', 'Ls'], 'Prn–Pog′直線へのLs代理点の垂直距離。前方＋、後方−。', p => signedLine(p.Ls, p.Prn, p.Pog), ['xiong2015']),
   computed('elineLower', '下唇–Eライン', ['ricketts'], 'profile', 'mm', ['Prn', 'Pog', 'Li'], 'Prn–Pog′直線へのLi代理点の垂直距離。前方＋、後方−。', p => signedLine(p.Li, p.Prn, p.Pog), ['xiong2015']),
@@ -103,7 +107,7 @@ const metrics = [
   computed('hlineSulcus', 'オトガイ唇溝–Hライン（符号付き）', ['holdaway'], 'profile', 'mm', ['Ls', 'Pog', 'Si'], 'Ls–Pog′直線へのSi代理点の垂直距離。前方＋、後方−。', p => signedLine(p.Si, p.Ls, p.Pog), ['xiong2015']),
   computed('s2Upper', '上唇–S2ライン', ['sushner'], 'profile', 'mm', ['N', 'Pog', 'Ls'], 'N′–Pog′直線へのLs代理点の垂直距離。前方＋。', p => signedLine(p.Ls, p.N, p.Pog), ['xiong2015']),
   computed('s2Lower', '下唇–S2ライン', ['sushner'], 'profile', 'mm', ['N', 'Pog', 'Li'], 'N′–Pog′直線へのLi代理点の垂直距離。前方＋。', p => signedLine(p.Li, p.N, p.Pog), ['xiong2015']),
-  computed('convexity', '顔面凸度（凸＋・凹−）', ['legan-burstone'], 'profile', '°', ['G', 'Sn', 'Pog'], '180°−∠G′–Sn–Pog′。SnがG′–Pog′線の後方なら負。', p => { const a = angle(p.G, p.Sn, p.Pog), d = signedLine(p.Sn, p.G, p.Pog); return a === null || d === null ? null : (180 - a) * Math.sign(d); }, ['celebi2013']),
+  computed('convexity', '顔面凸度（凸＋・凹−）', ['legan-burstone'], 'profile', '°', ['G', 'Sn', 'Pog'], '180°−∠G′–Sn–Pog′。SnがG′–Pog′線の後方なら負。', p => signedFacialConvexity(p.G, p.Sn, p.Pog), ['celebi2013']),
   computed('facialAngle', '顔面角 G′–Sn–Pog′', ['arnett', 'bergman'], 'profile', '°', ['G', 'Sn', 'Pog'], 'G′–Sn–Pog′の内角（0〜180°）。凸・凹の区別は顔面凸度も参照。', p => angle(p.G, p.Sn, p.Pog), ['arnett1999']),
   computed('totalFaceHeight', '顔面高 N′–Me′（顔軸投影）', ['arnett', 'bergman', 'frontal'], 'frontal', 'mm', ['N', 'Me'], '顔座標のy方向差。自然頭位の垂直高と一致するとは限らない。', lengths('N', 'Me'), ['arnett1999']),
   computed('middleFaceHeight', '中顔面高 G′–Sn（顔軸投影）', ['legan-burstone', 'frontal'], 'frontal', 'mm', ['G', 'Sn'], '顔座標のy方向差。骨性上顎高ではない。', lengths('G', 'Sn'), ['celebi2013']),

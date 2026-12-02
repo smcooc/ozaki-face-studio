@@ -122,7 +122,19 @@ export function faceSnapshotForSave(face, fusion) {
 }
 export function validateCapture(input = {}) {
   const out = { photos: {}, trace: null, scan: null, depthFusion: null };
+  if (['user', 'environment'].includes(input.camera?.facing)) {
+    const { facing, mirrored, takenAt } = input.camera;
+    out.camera = { facing };
+    if (typeof mirrored === 'boolean') out.camera.mirrored = mirrored;
+    if (typeof takenAt === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(takenAt) && Number.isFinite(Date.parse(takenAt))) out.camera.takenAt = takenAt;
+  }
   for (const key of Object.keys(CAPTURE_SLOTS)) if (input.photos?.[key] instanceof Blob) out.photos[key] = input.photos[key];
+  for (const key of Object.keys(out.photos)) {
+    const original = input.originalPhotos?.[key];
+    if (!(original instanceof Blob)) continue;
+    if (!original.size || original.size > 40 * 1024 * 1024) throw new Error('追加写真の原本は40MB以下にしてください。');
+    (out.originalPhotos ??= {})[key] = original;
+  }
   if (input.trace) {
     if (!['left','right'].includes(input.trace.slot)) throw new Error('輪郭補正の撮影方向が不正です。');
     const aspect = input.trace.aspect ?? 1;

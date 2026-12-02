@@ -1,3 +1,5 @@
+import { signedFacialConvexity } from './analysis.js';
+
 /**
  * simulation.js
  * 矯正治療・顎矯正手術による顔面軟組織の3D変化を計算する。
@@ -120,6 +122,12 @@ const ALAR_CHEEK_MM = 28;
 // 軟組織反応比率（硬組織 1mm の移動に対する軟組織の移動量）
 // 文献的な平均値を初期値とし、設定画面で当院の過去症例から較正できる
 // ---------------------------------------------------------------------------
+// 再開用 JSON が受け付けてきた範囲を設定・保存でも共通に使う。
+export const MAX_RATIO = 5;
+export function isValidRatio(value) {
+  return Number.isFinite(value) && value >= 0 && value <= MAX_RATIO;
+}
+
 export const DEFAULT_RATIOS = {
   upperLip_per_upperIncisorRetraction: 0.60,
   lowerLip_per_lowerIncisorRetraction: 0.70,
@@ -808,12 +816,7 @@ export function measure(A, dF) {
     };
   };
   // 顔面凸度 G–Sn–Pog'（180° − 角度。＋が凸顔）
-  const convexity = (get) => {
-    const g = get(LM.glabella), sn = get(LM.subnasale), pg = get(pick([200, 199, 175], get));
-    const a = [g[1] - sn[1], g[2] - sn[2]], b = [pg[1] - sn[1], pg[2] - sn[2]];
-    const ang = Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1]) / (Math.hypot(...a) * Math.hypot(...b)))));
-    return 180 - ang * 180 / Math.PI;
-  };
+  const convexity = get => signedFacialConvexity(get(LM.glabella), get(LM.subnasale), get(pick([200, 199, 175], get)));
   const chg = (i) => ({ ap: dF[i][2] / mm, v: dF[i][1] / mm, lat: dF[i][0] / mm });
   return {
     change: {

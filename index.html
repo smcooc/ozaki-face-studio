@@ -6,7 +6,7 @@
 <title>OZAKI Face Studio | 尾崎矯正歯科クリニック</title>
 <meta name="theme-color" content="#173e40">
 <meta name="ozaki-app" content="facial-simulator">
-<meta name="ozaki-release" content="2026-12-01.2">
+<meta name="ozaki-release" content="2026-12-02.1">
 <!-- GitHub Pages（リンクを知っていれば開ける公開の場所）に置くため、検索に出さない。患者データは配信物に含まれない -->
 <meta name="robots" content="noindex, nofollow">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -79,6 +79,8 @@
       <h2>症例台帳</h2>
       <p class="hint">この端末のブラウザ内にだけ保存されています。</p>
       <div id="case-list" class="case-list"></div>
+      <p id="cases-read-error" class="status err" role="status"></p>
+      <button id="cases-retry" type="button" class="btn btn-sm" hidden>台帳を読み直す</button>
     </section>
 
     <section class="card how" id="install-guide">
@@ -321,6 +323,8 @@
     <button type="button" class="icon-btn" data-close aria-label="閉じる">×</button>
   </div>
   <p class="hint">硬組織（歯・骨）1mm の移動に対する軟組織の変化量の比率です。当院の過去症例データで調整できます。</p>
+  <p class="hint">比率は0〜5の数で入力してください。0.60＝60%です。</p>
+  <p id="ratio-status" class="status err" role="status"></p>
   <div id="ratio-table"></div>
   <h3>過去症例CSVから較正</h3>
   <p class="hint">
@@ -342,6 +346,7 @@
 <div id="loading-overlay">
   <div class="spinner"></div>
   <p id="loading-text">顔認識エンジンを読み込んでいます…</p>
+  <button id="startup-backup-open" type="button" class="btn" hidden>保存症例をバックアップ</button>
   <div id="startup-recovery" hidden>
     <p class="hint">通信を確認して再読み込みしてください。改善しない場合は「読み込みを修復」をお試しください。保存した写真・症例・設定は削除しません。</p>
     <div class="btn-row">

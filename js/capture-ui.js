@@ -86,6 +86,8 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
       const prepared=await png(canvas);
       if(!isCurrent())return false;
       data().photos[slot]=['image/png','image/jpeg','image/webp'].includes(blob.type) ? blob : prepared;
+      if(data().photos[slot]!==blob) (data().originalPhotos??={})[slot]=blob;
+      else if(data().originalPhotos) delete data().originalPhotos[slot];
       if(data().trace?.slot===slot) { data().trace=null;rebuild(); }
       render();$('capture-status').textContent='写真を取り込みました。端末への症例保存は「症例保存」から行います。';
       if(data().depthFusion) $('fusion-status').textContent='追加写真が変わりました。奥行きの統合は前の写真のままです。必要なら「追加写真から奥行きを統合」をやり直してください。';
@@ -97,19 +99,20 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
   const slotLabel=slot=>CAPTURE_SLOTS[slot]||slot;
   const fusionSummary=fusion=>{ if(!fusion) return ''; const used=(fusion.views||[]).filter(v=>v.used); const k=fusion.stats?.depthScale; return `奥行きを統合済み${fusion.source==='auto-capture'?'（自動撮影）':''}：使用 ${used.length} 枚（${used.map(v=>`${slotLabel(v.slot)} ${Math.round(v.yawDeg??0)}°/${Math.round(v.pitchDeg??0)}°`).join('・')||'なし'}）${Number.isFinite(k)?`・奥行き倍率 ${k.toFixed(2)}`:''}${fusion.check?.status==='confirmed'?'・確認用の写真で鼻の形を確認済み':''}。`; };
   async function runFusion() {
-    const slots=VIEW_SLOTS.filter(k=>data().photos[k]);
-    if(!slots.length) throw new Error('左右の横顔か、下からの写真を先に追加してください。');
+    const photos=VIEW_SLOTS.map(slot=>[slot,data().photos[slot]]);
+    if(!photos.some(([,blob])=>blob)) throw new Error('左右の横顔か、下からの写真を先に追加してください。');
     $('fusion-status').textContent='追加写真の顔を検出しています…';
     // 症例IDは同じ症例の読み直しでも変わらないため、追加写真の入れ物（capture）が同じかも確かめる（PR #9 の考え方に合わせる）
     const current=getState().clinical.caseUid, capture=data(), views=[], notes=[];
-    for(const slot of slots) {
-      const blob=data().photos[slot]; let r=viewCache.get(blob);
+    for(const [slot,blob] of photos) {
+      if(!blob) continue;
+      let r=viewCache.get(blob);
       if(!r) { r=await detectViewLandmarks(blob); viewCache.set(blob,r); }
       if(current!==getState().clinical.caseUid||capture!==data()) return null;   // 途中で別の写真・症例（同じ症例の読み直しを含む）に切り替わった
       if(r.view) views.push({slot,...r.view}); else notes.push(`${slotLabel(slot)}：${r.reason}`);
     }
     // 検出を待つ間に追加写真が差し替え・削除されたら、古い検出結果で統合しない
-    if(slots.some(k=>!data().photos[k]) || VIEW_SLOTS.filter(k=>data().photos[k]).length!==slots.length) { $('fusion-status').textContent='検出中に追加写真が変わりました。もう一度「追加写真から奥行きを統合」を押してください。'; return null; }
+    if(photos.some(([slot,blob])=>data().photos[slot]!==blob)) { $('fusion-status').textContent='検出中に追加写真が変わりました。もう一度「追加写真から奥行きを統合」を押してください。'; return null; }
     const face=getState().face, existing=data().depthFusion;
     const front=face.points.map((p,i)=>({x:p.x,y:p.y,z:existing?.frontZ?.[i]??p.z}));   // 既に統合済みなら融合前の z から
     const res=views.length?fuseDepth({front,views,pxPerMm:face.pxPerMm,adjacency:getState().adjacency}):null;
@@ -183,9 +186,9 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
       else item.querySelector('.capture-preview').textContent='未撮影';
       item.querySelectorAll('input').forEach(input=>{input.onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const pending=addPhoto(slot,f), isCurrent=currentLoad(`photo:${slot}`);try{await pending;}catch(err){if(isCurrent())fail(err);} };});
       const remove=item.querySelector('[data-remove]');
-      if(remove) { remove.disabled=!data().photos[slot];remove.onclick=()=>{beginLoad(`photo:${slot}`);delete data().photos[slot];if(data().trace?.slot===slot){data().trace=null;rebuild();}render();if(data().depthFusion)$('fusion-status').textContent='追加写真を削除しました。奥行きの統合は削除前の写真のままです。必要なら統合をやり直すか解除してください。';}; }
+      if(remove) { remove.disabled=!data().photos[slot];remove.onclick=()=>{beginLoad(`photo:${slot}`);delete data().photos[slot];if(data().originalPhotos)delete data().originalPhotos[slot];if(data().trace?.slot===slot){data().trace=null;rebuild();}render();if(data().depthFusion)$('fusion-status').textContent='追加写真を削除しました。奥行きの統合は削除前の写真のままです。必要なら統合をやり直すか解除してください。';}; }
       item.querySelector('[data-original]').disabled=!photo;
-      item.querySelector('[data-original]').onclick=()=>showPhoto(photo,label);
+      item.querySelector('[data-original]').onclick=()=>showPhoto(photo,label,data().originalPhotos?.[slot]||photo);
       if(item.querySelector('[data-profile]')) { item.querySelector('[data-profile]').disabled=!photo;item.querySelector('[data-profile]').onclick=async()=>{
         const current=beginLoad('profile'), slotCurrent=currentLoad(`photo:${slot}`);
         const isCurrent=()=>current() && slotCurrent() && data().photos[slot]===photo;
@@ -206,7 +209,18 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
   document.body.append(photoDialog);let originalUrl='';photoDialog.querySelector('.icon-btn').onclick=()=>photoDialog.close();
   photoDialog.onclose=()=>{URL.revokeObjectURL(originalUrl);photoDialog.querySelector('img').removeAttribute('src');};
   $('capture-photo-zoom').oninput=e=>{photoDialog.querySelector('img').style.width=e.target.value+'%';};
-  function showPhoto(blob,label){$('capture-photo-zoom').value='100';photoDialog.querySelector('img').style.width='100%';originalUrl=URL.createObjectURL(blob);photoDialog.querySelector('img').src=originalUrl;photoDialog.querySelector('h2').textContent=label;photoDialog.querySelector('.btn').onclick=()=>saveFile(`ozaki-photo-${Date.now()}.${blob.type==='image/jpeg'?'jpg':blob.type==='image/png'?'png':blob.type==='image/webp'?'webp':'image'}`,blob).catch(fail);photoDialog.showModal();}
+  function showPhoto(blob,label,original=blob){
+    $('capture-photo-zoom').value='100';
+    photoDialog.querySelector('img').style.width='100%';
+    originalUrl=URL.createObjectURL(blob);
+    photoDialog.querySelector('img').src=originalUrl;
+    photoDialog.querySelector('h2').textContent=label;
+    const ext=({ 'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/heic':'heic','image/heif':'heif','image/avif':'avif' })[original.type]
+      || /\.([a-z0-9]{1,8})$/i.exec(original.name||'')?.[1] || 'image';
+    photoDialog.querySelector('.btn').textContent='元の写真を保存';
+    photoDialog.querySelector('.btn').onclick=()=>saveFile(`ozaki-photo-${Date.now()}.${ext}`,original).catch(fail);
+    photoDialog.showModal();
+  }
   function drawTrace(){const c=$('trace-canvas');c.width=traceImage.width;c.height=traceImage.height;const ctx=c.getContext('2d');ctx.drawImage(traceImage,0,0);ctx.lineWidth=Math.max(2,c.width/300);ctx.strokeStyle='#e2bd6d';ctx.fillStyle='#e2bd6d';ctx.font=`bold ${Math.max(18,c.width/35)}px sans-serif`;
     let validation='';
     if(points.length===6) try {
@@ -325,18 +339,20 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
     else if(fit) $('scan-fit-status').textContent=`${fitSummary(fit)}。ICPで対応した顔モデルの点 ${fit.usedVertices??'—'}/${MODEL_COUNT}${fitAdvice(fit).map(t=>`。${t}`).join('')}。主画面の「実測スキャンを表示」で重ねて確認できます。`;
     else $('scan-fit-status').textContent='未実施。「3点をタップして合わせる」を押し、鼻根・鼻尖・オトガイの順にタップしてください。';
   }
-  async function runFit(){
+  let fitGeneration = 0;
+  async function runFit(points = fitTaps){
     const s=getState(), A=s.anatomy, scan=data().scan;
     if(!A) throw new Error('先に正面写真から顔モデルを作ってください。');
     if(!scan||!scanCache) throw new Error('スキャンが読み込まれていません。');
-    const taps=fitTaps.map(p=>p.slice());
+    const unit=scan.unit, request=++fitGeneration;
+    const taps=points.map(p=>p.slice());
     $('scan-fit-status').textContent='位置合わせを計算しています…';
     await new Promise(r=>setTimeout(r,20));
     const modelPositions=modelFrameFromF(A.F.slice(0,MODEL_COUNT),A.mm);
     const modelLandmarks=FIT_LANDMARKS.map(([i])=>[modelPositions[i*3],modelPositions[i*3+1],modelPositions[i*3+2]]);
     // pxPerMm: 位置合わせ時の px/mm を fit に残す（後で瞳孔間距離の換算が変わっても写真 px 上の一致を保てるように）
-    const fit=fitScanToModel({scanPositions:scanCache.positions,taps,modelLandmarks,modelPositions,unit:scan.unit,iterations:25,maxDistMm:8,pxPerMm:A.mm});
-    if(scan!==data().scan) return;
+    if(scan!==data().scan || request!==fitGeneration || unit!==scan.unit || A!==getState().anatomy) return;
+    const fit=fitScanToModel({scanPositions:scanCache.positions,taps,modelLandmarks,modelPositions,unit,iterations:25,maxDistMm:8,pxPerMm:A.mm});
     scan.fit=fit;fitTaps=[];
     await syncScanOverlay();
     mainViewer()?.setScanOverlayVisible(true);
@@ -352,7 +368,29 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
   $('scan-home').onclick=()=>{scanViewer.setScan(scanCache);scanViewer.setScanMarkers(picking?fitTaps:(data().scan?.fit?.taps||null));};
   $('scan-save').onclick=()=>{const name=data().scan.name, ext=/\.(ply|obj|stl)$/i.exec(name)?.[1]?.toLowerCase()||'ply';saveFile(`ozaki-scan-original.${ext}`,data().scan.blob).catch(fail);};
   $('scan-remove').onclick=()=>{beginLoad('scan');dropOverlayCache();data().scan=null;scanCache=null;scanBlob=null;scanViewer?.clear();mainViewer()?.setScanOverlay(null);render();};
-  for(const id of ['scan-source','scan-unit']) $(id).onchange=()=>{if(data().scan){data().scan.source=$('scan-source').value;data().scan.unit=$('scan-unit').value;}};
+  $('scan-source').onchange=()=>{if(data().scan)data().scan.source=$('scan-source').value;};
+  $('scan-unit').onchange=async()=>{
+    const scan=data().scan, unit=$('scan-unit').value;
+    if(!scan||scan.unit===unit)return;
+    const taps=scan.fit?.taps;
+    scan.unit=unit;
+    delete scan.fit;
+    const request=++fitGeneration;
+    dropOverlayCache();
+    mainViewer()?.setScanOverlay(null);
+    scanViewer?.setScanMarkers(null);
+    updateFitControls();render();
+    if(taps?.length!==3)return;
+    try {
+      await ensureScanCache();
+      if(scan===data().scan && request===fitGeneration) await runFit(taps);
+    } catch(err) {
+      if(scan===data().scan && scan.unit===unit) {
+        render();
+        $('scan-fit-status').textContent=`単位を変更しました。3点を指定し直してください。${err.message}`;
+      }
+    }
+  };
   $('scan-fit-start').onclick=()=>{if(!scanCache||!scanViewer){$('scan-fit-status').textContent='先にスキャンを読み込んでください。';return;}picking=true;fitTaps=[];scanViewer.setScanMarkers([]);updateFitControls();$('scan-fit-status').scrollIntoView?.({block:'start'});};
   $('scan-fit-undo').onclick=()=>{fitTaps.pop();scanViewer?.setScanMarkers(fitTaps);updateFitControls();};
   $('scan-fit-cancel').onclick=()=>{picking=false;fitTaps=[];scanViewer?.setScanMarkers(data().scan?.fit?.taps||null);updateFitControls();};

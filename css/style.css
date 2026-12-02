@@ -551,7 +551,7 @@ dialog::backdrop { background: rgba(10, 20, 28, 0.6); }
   @page { size: A4 landscape; margin: 12mm; }
   html, body, html.ws-open, .ws-open body { height: auto !important; overflow: visible !important; background: white; }
   body > * { display: none !important; }
-  body > #print-report { display: block !important; color: #17232c; }
+  body > #print-report:not([hidden]) { display: block !important; color: #17232c; }
   #print-report table { min-width: 0; width: 100%; }
   #print-report tr, #print-report figure { break-inside: avoid; }
   #print-report thead { display: table-header-group; }

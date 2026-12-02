@@ -1,8 +1,8 @@
 /** 患者説明用の術前・シミュレーション後表示。写真もメモも端末内で扱う。 */
-import { canvasBlob } from './exports.js';
+import { canvasBlob, PATIENT_IMAGE_NOTICE } from './exports.js';
 
 const IMAGE_W = 600, IMAGE_H = 750;
-const DISCLAIMER = '写真からの参考推定です。シミュレーションは実際の治療結果を保証するものではありません。';
+const DISCLAIMER = PATIENT_IMAGE_NOTICE;
 
 function copyPhoto(source) {
   const canvas = document.createElement('canvas');
@@ -91,6 +91,7 @@ export function createExplanationUI({ getState, getViewer, saveFile, renderPhoto
     <section class="explanation-changes" aria-labelledby="explanation-change-title"><h3 id="explanation-change-title">表示上の変化（参考値）</h3><ul id="explanation-values"></ul></section>
     <label class="field explanation-note"><span>説明メモ（この症例を開いている間だけ保持）</span><textarea id="explanation-memo" rows="4" maxlength="1000" placeholder="患者さんへ伝えたいことを記入できます。" autocomplete="off"></textarea></label>
     <p class="hint">メモは症例やクラウドへ自動保存しません。画像として保存すると、写真と一緒に画像内へ記載します。</p>
+    <label class="backup-check"><input type="checkbox" id="explanation-include-label"> 院内で入力した患者ID・メモを画像に載せる</label>
     <p id="explanation-closure" class="explanation-footer"></p><p class="explanation-footer" id="explanation-disclaimer"></p>
     <div class="btn-row"><button id="explanation-save" class="btn btn-primary" type="button">画像を保存（PNG）</button></div><p id="explanation-status" class="hint" role="status"></p>`;
   document.body.appendChild(dialog);
@@ -147,7 +148,8 @@ export function createExplanationUI({ getState, getViewer, saveFile, renderPhoto
     textHeight += block(captured.scale);
     textHeight += block(DISCLAIMER, normalFont, '#5d4b36', 0);
     ctx.font = normalFont;
-    const labelLines = captured.label ? wrapText(ctx, `症例：${captured.label.replace(/\s+/g, ' ')}`, width - margin * 2) : [];
+    const labelLines = el('include-label').checked && captured.label
+      ? wrapText(ctx, `症例：${captured.label.replace(/\s+/g, ' ')}`, width - margin * 2) : [];
     const titleBottom = 112 + labelLines.length * lineHeight;
     const imageTop = titleBottom + 72;
     canvas.height = imageTop + IMAGE_H + 32 + textHeight + margin;
@@ -170,12 +172,14 @@ export function createExplanationUI({ getState, getViewer, saveFile, renderPhoto
 
   function open() {
     el('status').textContent = '';
+    el('include-label').checked = false;
     try { capture(); } catch (error) { captured = null; el('status').textContent = error.message; }
     el('save').disabled = !captured;
     if (!dialog.open) dialog.showModal();
   }
   function reset() {
     generation++; captured = null; el('memo').value = ''; el('view').value = 'front';
+    el('include-label').checked = false;
     el('before').removeAttribute('src'); el('after').removeAttribute('src');
     el('label').textContent = ''; el('values').replaceChildren(); el('status').textContent = '';
     el('closure').textContent = ''; el('image-note').textContent = ''; el('save').disabled = true;

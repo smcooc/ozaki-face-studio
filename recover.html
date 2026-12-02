@@ -62,11 +62,7 @@
             await Promise.all(registrations.filter((r) => r.scope === root.href &&
               [r.active, r.waiting, r.installing].some((w) => w?.scriptURL === script)).map((r) => r.unregister()));
           }
-          if ('caches' in window) {
-            const names = await caches.keys();
-            await Promise.all(names.filter((n) => n.startsWith('ozaki-sim-')).map((n) => caches.delete(n)));
-          }
-          // 症例のIndexedDB、設定のlocalStorage、ログインCookieには触れない。
+          // 新しい一式を検証したワーカーでキャッシュを切り替える。
           location.replace(new URL('?sim-recover=1', root).href);
         } catch {
           status.textContent = 'アプリを開き直せませんでした。通信を確認してもう一度お試しください。ログインが必要な場合は、Safariでこのページを読み直してください。';

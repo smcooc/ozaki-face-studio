@@ -158,6 +158,7 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
       const problem = passwordProblem(password);
       if (problem) { status('backup-status', `${problem}（暗号化しないで ZIP のまま保存するときは「パスワードで暗号化する」のチェックを外します。）`); passField.focus(); return null; }
       if (password.normalize('NFC') !== confirmField.value.normalize('NFC')) { status('backup-status', '確認のパスワードが一致しません。同じパスワードを 2 回入れてください。'); confirmField.focus(); return null; }
+      clearPasswords();
     } else if (password || confirmField.value) {
       status('backup-status', '暗号化しない ZIP になります。暗号化するならチェックを入れ、しないならパスワード欄を空にしてください。');
       return null;
@@ -197,7 +198,6 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
         made.parts[i] = null;
         parts.push({ blob, name: zipName(i).replace(/\.zip$/, ENCRYPTED_EXT) });
       }
-      clearPasswords();
     } else {
       parts = made.parts.map((blob, i) => ({ blob, name: zipName(i) }));
     }
@@ -383,5 +383,17 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     });
     return btn;
   }
-  return { vaultHandoffButton, refresh: refreshVaultCases, backup, restore, handoff };
+  const recovery = document.createElement('dialog');
+  recovery.className = 'sheet';
+  recovery.id = 'startup-backup-dialog';
+  recovery.innerHTML = '<div class="sheet-head"><h2>保存症例をバックアップ</h2><form method="dialog"><button class="icon-btn" aria-label="閉じる">×</button></form></div>';
+  document.body.append(recovery);
+  recovery.addEventListener('close', () => card.append(box));
+  function openRecovery() {
+    recovery.append(box);
+    recovery.showModal();
+    refreshCases();
+    refreshVaultCases();
+  }
+  return { vaultHandoffButton, refresh: refreshVaultCases, backup, restore, handoff, openRecovery };
 }
