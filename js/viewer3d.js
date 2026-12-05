@@ -122,7 +122,7 @@ export class Viewer3D {
    * @param {object} o.lm           注視点の計算に使うランドマーク番号
    */
   setFace({ S, uv, triangles, texture, axes, mouth = null, outline = null, neckKnots = null }) {
-    this.clear();
+    this.clear(true);
     const N = S.length;
     const extra = mouth ? mouth.extra : [];
     const E = extra.length;
@@ -427,7 +427,45 @@ export class Viewer3D {
     }
   }
 
-  clear() {
+  /** 写真ごとに作った画像・重みを再利用し、位置だけを現在の顔メッシュと共有する。 */
+  setSideLayer(slot, layer, enabled) {
+    this.sideLayers ||= new Map();
+    let overlay = this.sideLayers.get(slot);
+    if (overlay && overlay.material.map.image !== layer?.canvas) {
+      overlay.removeFromParent();
+      overlay.geometry.deleteAttribute('position'); // 顔本体が所有するバッファ
+      overlay.geometry.dispose();
+      overlay.material.map.dispose();
+      overlay.material.dispose();
+      this.sideLayers.delete(slot);
+      overlay = null;
+      this._needsRender = true;
+    }
+    if (!layer || !this.mesh) return;
+    if (!overlay) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('uv', new THREE.BufferAttribute(layer.uv, 2));
+      g.setAttribute('color', new THREE.BufferAttribute(layer.colors, 4));
+      g.setIndex(layer.indices);
+      const map = new THREE.CanvasTexture(layer.canvas);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.anisotropy = 4;
+      overlay = new THREE.Mesh(g, new THREE.MeshBasicMaterial({map, vertexColors:true, transparent:true,
+        depthWrite:false, side:THREE.FrontSide}));
+      overlay.frustumCulled = false;
+      this.sideLayers.set(slot, overlay);
+    }
+    const pos = this.mesh.geometry.getAttribute('position');
+    if (overlay.geometry.getAttribute('position') !== pos) {
+      overlay.geometry.setAttribute('position', pos);
+      this.mesh.add(overlay);
+    }
+    overlay.visible = enabled;
+    this._needsRender = true;
+  }
+
+  clear(keepSideLayers = false) {
+    if (!keepSideLayers) for (const slot of this.sideLayers?.keys() || []) this.setSideLayer(slot, null, false);
     const textures = new Set();
     this._disposeScanOverlay();
     this.setScanMarkers(null);

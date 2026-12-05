@@ -641,7 +641,7 @@ function anchorPose(fx, fy, z, vx, vy, M, faceWidth, midX) {
  * 自動撮影で「正面・斜め・横顔」を見分けるために使う。正面の奥行きが浅いと角度はやや大きめに出る（統合の本計算は fuseDepth）。
  * @returns {{ yawDeg:number, pitchDeg:number, rmsRatio:number }|null}  rmsRatio はアンカーの残差 RMS ÷ 顔幅
  */
-export function estimateViewPose(front, points) {
+export function estimateViewPose(front, points, { registration = false } = {}) {
   if (!Array.isArray(front) || front.length < MIN_POINTS) return null;
   const N = front.length, fx = new Float64Array(N), fy = new Float64Array(N), fz = new Float64Array(N);
   let minX = Infinity, maxX = -Infinity;
@@ -656,7 +656,10 @@ export function estimateViewPose(front, points) {
     const { pose, anchors } = anchorPose(fx, fy, fz, v.vx, v.vy, v.M, faceWidth, (fx[10] + fx[152]) / 2);
     const res = inPlaneResiduals(pose, fx, fy, fz, v.vx, v.vy, v.M);
     const rms = Math.sqrt(anchors.reduce((s, i) => s + res[i] * res[i], 0) / anchors.length);
-    return { yawDeg: yawOfPose(pose), pitchDeg: pitchOfPose(pose), rmsRatio: rms / faceWidth };
+    const result = { yawDeg: yawOfPose(pose), pitchDeg: pitchOfPose(pose), rmsRatio: rms / faceWidth };
+    // 色合わせでは視線と各点の残差も使う。
+    if (registration) Object.assign(result, { direction: pose.U[2].map(v => -v), errors: res.map(v => v / faceWidth), faceWidth });
+    return result;
   } catch { return null; }
 }
 

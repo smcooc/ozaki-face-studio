@@ -1,4 +1,5 @@
 import { CAPTURE_SLOTS, neckTrace, validateCapture } from './studio-data.js';
+import { registerSide, makeSideLayer } from './side-texture.js';
 import { fuseDepth, detectViewLandmarks, depthFusionRecord, VIEW_SLOTS } from './multiview.js';
 import { parseScan, SCAN_EXTENSIONS } from './scan-ply.js';
 import { Viewer3D } from './viewer3d.js';
@@ -31,6 +32,7 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
     <p class="hint">おすすめ：左右の横顔を追加し、最後に下から鼻孔を撮ります。生え際・耳・鎖骨まで入れてください。「6点」は横顔写真上で指定する場所の数で、写真6枚という意味ではありません。</p>
     <details class="capture-tips"><summary>きれいに撮るコツ・再現できる範囲</summary><p class="hint">無表情・口唇安静・自然な頭位、同じ明るさで撮影。カメラを顔に近づけすぎず、補正・美肌フィルターを切ってください。鼻孔は下からの写真を原画像で確認できます。追加写真だけで隠れた面を自動復元する機能ではありません。</p></details>
     <div id="capture-coverage" class="studio-summary" role="status"></div><div id="capture-grid" class="capture-grid"></div>
+    <section class="studio-section"><label><input id="side-color" type="checkbox"> 横顔の色を使う</label><p id="side-color-status" class="hint" role="status"></p></section>
     <section class="studio-section"><h3>追加写真から奥行きを統合（形状のみ）</h3><p class="hint">斜め 30〜70° の左右の写真・下からの写真で顔を検出し、正面写真の検出点の<strong>奥行き（前後）だけ</strong>を更新します。写真のテクスチャと正面の位置は変わりません。真横の写真は検出できないため、その場合は下の「側貌合わせ」をお使いください。別人・左右の取り違え・鏡像・同じ向きの写真は使わないよう判定しますが、判定は完全ではありません。統合後は3Dの側面表示で確認し、違和感があれば「統合を解除」してください。</p>
     <div class="btn-row"><button id="fusion-apply" class="btn btn-primary" disabled>追加写真から奥行きを統合</button><button id="fusion-clear" class="btn" disabled>統合を解除</button></div><p id="fusion-status" class="status" role="status"></p></section>
     <section class="studio-section"><h3>横顔1枚で、顎下から首のラインを合わせる</h3><p class="hint">まず鼻根から鎖骨まで6か所をタップ。続いて「顎先も指定（おすすめ）」で、顎先（軟組織ポゴニオン）を1か所追加すると、顎下面へ続くカーブも補正できます。写真は横顔1枚のままです。6枚の撮影は不要です。</p><p class="hint">金色の線を写真の輪郭と見比べてください。点をタップして選び、続けて正しい位置をタップすると修正できます。写真に写っていない首の厚み・耳の裏・鼻孔内面の実測には深度スキャンが必要です。</p>
@@ -69,10 +71,10 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
   dialog.addEventListener('close',()=>{if(!dialog.open)invalidateLoads();});
   const fail=e=>{ $('capture-status').textContent=e.message || String(e); };
   const mainViewer=()=>{ try { return viewerGetter?.() || null; } catch { return null; } };
-  async function photoCanvas(blob) {
+  async function photoCanvas(blob, limit=2048) {
     if(blob.size>40*1024*1024) throw new Error('写真は40MB以下にしてください。');
     const url=URL.createObjectURL(blob); const img=new Image();img.src=url;
-    try { await img.decode(); const k=Math.min(1,2048/Math.max(img.naturalWidth,img.naturalHeight)), canvas=document.createElement('canvas');
+    try { await img.decode(); const k=Math.min(1,limit/Math.max(img.naturalWidth,img.naturalHeight)), canvas=document.createElement('canvas');
       canvas.width=Math.round(img.naturalWidth*k);canvas.height=Math.round(img.naturalHeight*k);canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);return canvas;
     } finally { URL.revokeObjectURL(url); }
   }
@@ -88,7 +90,9 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
       data().photos[slot]=['image/png','image/jpeg','image/webp'].includes(blob.type) ? blob : prepared;
       if(data().photos[slot]!==blob) (data().originalPhotos??={})[slot]=blob;
       else if(data().originalPhotos) delete data().originalPhotos[slot];
+      delete data().sideViews[slot];
       if(data().trace?.slot===slot) { data().trace=null;rebuild(); }
+      syncSideColors();
       render();$('capture-status').textContent='写真を取り込みました。端末への症例保存は「症例保存」から行います。';
       if(data().depthFusion) $('fusion-status').textContent='追加写真が変わりました。奥行きの統合は前の写真のままです。必要なら「追加写真から奥行きを統合」をやり直してください。';
       return true;
@@ -96,6 +100,76 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
   }
   // --- 追加写真からの奥行き統合（multiview.js）。検出は写真ごとに1回だけ行い、同じ Blob は使い回す ---
   const viewCache=new WeakMap();
+  const sideSlots=['left','right'], layers=new Map();
+  function getView(blob) {
+    if (!viewCache.has(blob)) viewCache.set(blob,detectViewLandmarks(blob));
+    return viewCache.get(blob);
+  }
+  function updateColorStatus() {
+    const capture=data(), slots=sideSlots.filter(slot=>capture.photos[slot]);
+    const toggle=$('side-color');
+    const mirrored=capture.camera?.mirrored===true;
+    toggle.disabled=!slots.length || mirrored;
+    toggle.checked=!toggle.disabled && capture.sideColor;
+    const used=slots.filter(slot=>layers.get(slot)?.layer);
+    let message='左右の斜め写真を追加すると、写っている側の頬や下顎の色を使えます。';
+    if (slots.length && mirrored) message='鏡像で撮影した記録があるため、正面写真の色を表示しています。';
+    else if (slots.length && !capture.sideColor) message='正面写真の色を表示しています。';
+    else if (slots.some(slot=>layers.get(slot)?.pending)) message='横顔の写真を合わせています…';
+    else if (used.length) message=used.map(slot=>CAPTURE_SLOTS[slot]).join('・')+'の色を使用中です。';
+    else if (slots.length) message='横顔を合わせられなかったため、正面写真の色を表示しています。';
+    $('side-color-status').textContent=message;
+  }
+  async function prepareColor(slot, entry, capture, face) {
+    const {blob}=entry, current=()=>layers.get(slot)===entry && data()===capture && getState().face===face && capture.photos[slot]===blob;
+    let canvas;
+    try {
+      const view=capture.sideViews[slot] ?? (await getView(blob)).view;
+      if (!current() || !view) return;
+      capture.sideViews[slot]={width:view.width,height:view.height,points:view.points};
+      const state=getState(), triangles=state.topo.render;
+      const front=face.points.map((p,i)=>({...p,z:capture.depthFusion?.frontZ?.[i]??p.z}));
+      const registration=registerSide(slot,front,view,triangles,state.topo.faceOval);
+      if (!registration) return;
+      canvas=await photoCanvas(blob,1024);
+      if (!current()) return;
+      entry.layer=makeSideLayer(state.photoCanvas,canvas,front,view,registration,triangles);
+      if (entry.layer) canvas=null; // 色補正したキャンバスは差し替えや症例切替まで保つ。
+      mainViewer()?.setSideLayer(slot,entry.layer,capture.sideColor);
+    } catch {
+      if (current()) {
+        mainViewer()?.setSideLayer?.(slot,null,false);
+        if (entry.layer) entry.layer.canvas.width=0;
+        entry.layer=null;
+      }
+    } finally {
+      if (canvas) canvas.width=0;
+      entry.pending=false;
+      if (current()) updateColorStatus();
+    }
+  }
+  function dropLayer(slot) {
+    mainViewer()?.setSideLayer?.(slot,null,false);
+    const entry=layers.get(slot);
+    if (entry?.layer) entry.layer.canvas.width=0;
+    layers.delete(slot);
+  }
+  function syncSideColors() {
+    const capture=data(), face=getState().face, viewer=mainViewer();
+    for (const slot of sideSlots) {
+      const blob=capture.photos[slot];
+      let entry=layers.get(slot);
+      if (entry && (entry.blob!==blob || entry.face!==face || capture.camera?.mirrored===true)) { dropLayer(slot); entry=null; }
+      if (entry) viewer?.setSideLayer?.(slot,entry.layer,capture.sideColor);
+      else if (blob && face && capture.sideColor && capture.camera?.mirrored!==true && viewer?.setSideLayer) {
+        entry={blob,face,layer:null,pending:true};
+        layers.set(slot,entry);
+        void prepareColor(slot,entry,capture,face);
+      }
+    }
+    updateColorStatus();
+  }
+  $('side-color').onchange=e=>{data().sideColor=e.target.checked;syncSideColors();};
   const slotLabel=slot=>CAPTURE_SLOTS[slot]||slot;
   const fusionSummary=fusion=>{ if(!fusion) return ''; const used=(fusion.views||[]).filter(v=>v.used); const k=fusion.stats?.depthScale; return `奥行きを統合済み${fusion.source==='auto-capture'?'（自動撮影）':''}：使用 ${used.length} 枚（${used.map(v=>`${slotLabel(v.slot)} ${Math.round(v.yawDeg??0)}°/${Math.round(v.pitchDeg??0)}°`).join('・')||'なし'}）${Number.isFinite(k)?`・奥行き倍率 ${k.toFixed(2)}`:''}${fusion.check?.status==='confirmed'?'・確認用の写真で鼻の形を確認済み':''}。`; };
   async function runFusion() {
@@ -106,8 +180,7 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
     const current=getState().clinical.caseUid, capture=data(), views=[], notes=[];
     for(const [slot,blob] of photos) {
       if(!blob) continue;
-      let r=viewCache.get(blob);
-      if(!r) { r=await detectViewLandmarks(blob); viewCache.set(blob,r); }
+      const r=await getView(blob);
       if(current!==getState().clinical.caseUid||capture!==data()) return null;   // 途中で別の写真・症例（同じ症例の読み直しを含む）に切り替わった
       if(r.view) views.push({slot,...r.view}); else notes.push(`${slotLabel(slot)}：${r.reason}`);
     }
@@ -139,8 +212,11 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
     if(!isCurrent()||capture!==data()) return null;
     for(const [slot,{blob,frame}] of Object.entries(blobs)) {
       data().photos[slot]=blob;
+      if(data().originalPhotos) delete data().originalPhotos[slot];
       // 後で「追加写真から奥行きを統合」を押したときに検出をやり直さない
-      viewCache.set(blob,{view:{points:frame.points,width:frame.width,height:frame.height},reason:''});
+      const view={points:frame.points,width:frame.width,height:frame.height};
+      viewCache.set(blob,{view,reason:''});
+      if (sideSlots.includes(slot)) data().sideViews[slot]=view;
     }
     const asView=({slot,frame})=>({slot,points:frame.points,width:frame.width,height:frame.height});
     let applied=false, note, status;
@@ -166,6 +242,7 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
       status='横顔の写真が撮れなかったため、正面の写真だけで作りました。';
       note='自動撮影：正面の写真だけで作りました（横顔が撮れませんでした）';
     }
+    syncSideColors();
     render();
     $('fusion-status').textContent=`自動撮影：${summary}${status}`;
     return { applied, note };
@@ -175,6 +252,7 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
   function resetTrace() { generation++;traceImage=null;points=[];pogonion=null;pickingPg=false;selected=null;$('trace-canvas').hidden=true;$('trace-apply').hidden=true;$('trace-pg').hidden=true;$('trace-status').textContent=''; }
   const fitSummary=fit=>fit?`位置合わせ済み（残差 ${fit.rmsMm.toFixed(2)} mm・尺度 ${fit.s.toFixed(4)}・単位 ${UNIT_LABEL[fit.unitAssumed]||fit.unitAssumed}）`:'位置合わせ未実施';
   function render() {
+    updateColorStatus();
     urls.forEach(URL.revokeObjectURL);urls=[];resetTrace();
     const grid=$('capture-grid');grid.replaceChildren();
     for(const [slot,label] of Object.entries(CAPTURE_SLOTS)) {
@@ -186,7 +264,19 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
       else item.querySelector('.capture-preview').textContent='未撮影';
       item.querySelectorAll('input').forEach(input=>{input.onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const pending=addPhoto(slot,f), isCurrent=currentLoad(`photo:${slot}`);try{await pending;}catch(err){if(isCurrent())fail(err);} };});
       const remove=item.querySelector('[data-remove]');
-      if(remove) { remove.disabled=!data().photos[slot];remove.onclick=()=>{beginLoad(`photo:${slot}`);delete data().photos[slot];if(data().originalPhotos)delete data().originalPhotos[slot];if(data().trace?.slot===slot){data().trace=null;rebuild();}render();if(data().depthFusion)$('fusion-status').textContent='追加写真を削除しました。奥行きの統合は削除前の写真のままです。必要なら統合をやり直すか解除してください。';}; }
+      if(remove) {
+        remove.disabled=!photo;
+        remove.onclick=()=>{
+          beginLoad(`photo:${slot}`);
+          delete data().photos[slot];
+          if(data().originalPhotos) delete data().originalPhotos[slot];
+          delete data().sideViews[slot];
+          if(data().trace?.slot===slot){data().trace=null;rebuild();}
+          syncSideColors();
+          render();
+          if(data().depthFusion) $('fusion-status').textContent='追加写真を削除しました。奥行きの統合は削除前の写真のままです。必要なら統合をやり直すか解除してください。';
+        };
+      }
       item.querySelector('[data-original]').disabled=!photo;
       item.querySelector('[data-original]').onclick=()=>showPhoto(photo,label,data().originalPhotos?.[slot]||photo);
       if(item.querySelector('[data-profile]')) { item.querySelector('[data-profile]').disabled=!photo;item.querySelector('[data-profile]').onclick=async()=>{
@@ -405,8 +495,8 @@ export function createCaptureUI({ getState, rebuild, saveFile, loadProfile, getV
     if(fitTaps.length===3){picking=false;runFit().catch(err=>{fitTaps=[];updateFitControls();$('scan-fit-status').textContent=`位置合わせできませんでした：${err.message}`;});}
     else updateFitControls();
   });
-  return { open(){invalidateLoads();render();$('capture-status').textContent='';dialog.showModal();}, addPhoto, importScan, invalidateLoads,
-    reset(input){invalidateLoads();getState().capture=validateCapture(input);dropOverlayCache();scanCache=null;scanBlob=null;scanViewer?.clear();resetTrace();fitTaps=[];picking=false;$('fusion-status').textContent='';},
+  return { open(){invalidateLoads();render();$('capture-status').textContent='';dialog.showModal();}, addPhoto, importScan, invalidateLoads, syncSideColors,
+    reset(input){invalidateLoads();sideSlots.forEach(dropLayer);getState().capture=validateCapture(input);dropOverlayCache();scanCache=null;scanBlob=null;scanViewer?.clear();resetTrace();fitTaps=[];picking=false;$('fusion-status').textContent='';},
     syncScanOverlay, hasScanFit:()=>!!data().scan?.fit, runFusion, applyAutoCapture,
     setViewer(viewer){viewerGetter=typeof viewer==='function'?viewer:()=>viewer;}, hasViewer:()=>!!mainViewer(),
     get scanViewer(){return scanViewer;} };

@@ -121,7 +121,7 @@ export function faceSnapshotForSave(face, fusion) {
   return copy;
 }
 export function validateCapture(input = {}) {
-  const out = { photos: {}, trace: null, scan: null, depthFusion: null };
+  const out = { photos: {}, trace: null, scan: null, depthFusion: null, sideColor: input.sideColor !== false, sideViews: {} };
   if (['user', 'environment'].includes(input.camera?.facing)) {
     const { facing, mirrored, takenAt } = input.camera;
     out.camera = { facing };
@@ -134,6 +134,14 @@ export function validateCapture(input = {}) {
     if (!(original instanceof Blob)) continue;
     if (!original.size || original.size > 40 * 1024 * 1024) throw new Error('追加写真の原本は40MB以下にしてください。');
     (out.originalPhotos ??= {})[key] = original;
+  }
+  // 自動撮影時の検出点を保つ。旧症例や不完全な補助情報は元写真から再検出できる。
+  for (const slot of ['left', 'right']) {
+    const v = input.sideViews?.[slot];
+    if (!out.photos[slot] || !v || ![v.width, v.height].every(n => Number.isInteger(n) && n > 0 && n <= 8192)) continue;
+    if (!Array.isArray(v.points) || ![468, 478].includes(v.points.length)) continue;
+    if (!v.points.every(p => p && [p.x, p.y, p.z].every(n => Number.isFinite(n) && Math.abs(n) <= 32768))) continue;
+    out.sideViews[slot] = { width: v.width, height: v.height, points: v.points.map(({x,y,z}) => ({x,y,z})) };
   }
   if (input.trace) {
     if (!['left','right'].includes(input.trace.slot)) throw new Error('輪郭補正の撮影方向が不正です。');

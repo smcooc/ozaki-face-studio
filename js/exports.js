@@ -457,7 +457,8 @@ async function encodeCapture(capture, attachment) {
     // fit（ozaki-scan-fit/1）は顔モデルへの位置合わせ。旧版のアプリは知らないキーとして無視する
     scan={name:c.scan.name,source:c.scan.source,unit:c.scan.unit,base64:btoa(binary),byteLength:bytes.length,fit:c.scan.fit?plainCopy(c.scan.fit):null};
   }
-  return { photos, originalPhotos, trace:c.trace, scan, depthFusion:c.depthFusion?plainCopy(c.depthFusion):null, camera:c.camera };
+  return { photos, originalPhotos, trace:c.trace, scan, depthFusion:c.depthFusion?plainCopy(c.depthFusion):null,
+    camera:c.camera, sideColor:c.sideColor, sideViews:c.sideViews };
 }
 async function decodeCapture(input, attachment) {
   if (!input) return validateCapture();
@@ -493,5 +494,6 @@ async function decodeCapture(input, attachment) {
     parseScan(await blob.arrayBuffer(), typeof s.name === 'string' ? s.name : '');
     scan={blob,name:s.name,source:s.source,unit:s.unit,fit:s.fit??null};
   }
-  return validateCapture({photos,originalPhotos,trace:input.trace,scan,depthFusion:input.depthFusion??null,camera:input.camera});
+  return validateCapture({photos,originalPhotos,trace:input.trace,scan,depthFusion:input.depthFusion??null,
+    camera:input.camera,sideColor:input.sideColor,sideViews:input.sideViews});
 }

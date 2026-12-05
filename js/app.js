@@ -655,6 +655,7 @@ async function handleNewPhoto(source, restore = null, originalFile = null, reque
     renderReadout();
     explanationUI?.reset();
     captureUI.reset(capture);
+    captureUI.syncSideColors?.();
     captureUI.syncScanOverlay?.().catch?.(err => console.warn('実測スキャンの表示', err));
     syncAllControls();
     state.hist = { stack: [], idx: -1, timer: null };
@@ -783,7 +784,10 @@ function rebuildModel({ syncScan = true } = {}) {
   applyProfileTransform();
   recompute();
   // 位置合わせ済みの実測スキャンがあれば主画面に重ねる（setFace の clear() で消えるので作り直す）
-  if (syncScan) captureUI?.syncScanOverlay?.().catch?.((err) => console.warn('実測スキャンの表示', err));
+  if (syncScan) {
+    captureUI?.syncSideColors?.();
+    captureUI?.syncScanOverlay?.().catch?.((err) => console.warn('実測スキャンの表示', err));
+  }
 }
 
 let rebuildQueued = false;
