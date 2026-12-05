@@ -1,3 +1,4 @@
+import { bindCalibration } from './calibration-ui.js';
 import { createCaptureUI } from './capture-ui.js';
 import { createClinicalUI } from './clinical-ui.js';
 import { createBackupUI } from './backup-ui.js';
@@ -1760,11 +1761,68 @@ function saveUi() {
 function openSettings() {
   buildRatioTable();
   $('ratio-status').textContent = '';
-  $('csv-result').hidden = true;
   $('settings-dialog').showModal();
 }
 
+// 「比率を合わせる」で反映する直前の端末の値（反映した項目だけ）。反映のあとで端末の値が変わっていたら戻さない。
+const CALIBRATION_UNDO_KEY = 'ozaki-sim-calibration-before-v1';
+
 function bindSettings() {
+  let appliedFace = null, activeBefore = null;
+  // 開いている写真と「データ設定」の表の欄にも同じ値を出す（保存済み症例の比率 restore.ratios は変えない）。
+  const showRatios = (values) => {
+    Object.assign(state.ratios, values);
+    for (const [key, value] of Object.entries(values)) {
+      const input = $(`ratio-${key}`);
+      if (input) input.value = String(value);
+    }
+    if (state.anatomy) { state.anatomy.fields = buildFields(state.anatomy, state.ratios); recompute(); }
+  };
+  const readUndo = () => {
+    try {
+      const entry = JSON.parse(localStorage.getItem(CALIBRATION_UNDO_KEY)), current = loadRatios();
+      const keys = Object.keys(entry?.after || {});
+      if (keys.length && keys.every((k) => Object.hasOwn(DEFAULT_RATIOS, k) && isValidRatio(entry.before?.[k]) && entry.after[k] === current[k])) return entry;
+    } catch { /* 読めない控えは使わない */ }
+    return null;
+  };
+  bindCalibration({
+    listCases, getCase, saveFile, getRatios: loadRatios, canUndo: () => !!readUndo(),
+    apply(values) {
+      const keys = Object.keys(values);
+      if (!keys.length || !keys.every((k) => Object.hasOwn(DEFAULT_RATIOS, k) && isValidRatio(values[k]))) throw new Error('反映できる比率がありません。');
+      const device = loadRatios();
+      const before = Object.fromEntries(keys.map((k) => [k, device[k]]));
+      const active = Object.fromEntries(keys.map((k) => [k, state.ratios[k]]));
+      // 控えと端末の値は両方そろって保存できたときだけ変える。片方だけ書けたら控えを元に戻す。
+      try {
+        const old = localStorage.getItem(CALIBRATION_UNDO_KEY);
+        localStorage.setItem(CALIBRATION_UNDO_KEY, JSON.stringify({ before, after: values, savedAt: new Date().toISOString() }));
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...device, ...values })); }
+        catch (err) {
+          if (old === null) localStorage.removeItem(CALIBRATION_UNDO_KEY); else localStorage.setItem(CALIBRATION_UNDO_KEY, old);
+          throw err;
+        }
+      } catch { throw new Error('この端末に保存できませんでした。比率は変えていません。'); }
+      appliedFace = state.face; activeBefore = active;
+      showRatios(values);
+    },
+    undo() {
+      const entry = readUndo();
+      if (!entry) throw new Error('戻せる反映がありません。反映のあとで比率を変えたときは、データ設定の表で直してください。');
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...loadRatios(), ...entry.before })); }
+      catch { throw new Error('この端末に保存できませんでした。比率はそのままです。'); }
+      // 開いている写真は、反映した値のままの項目だけを戻す（同じ写真なら反映前に開いていた値へ）。
+      const restored = {};
+      for (const k of Object.keys(entry.after)) {
+        if (state.ratios[k] !== entry.after[k]) continue;
+        restored[k] = appliedFace === state.face && activeBefore && isValidRatio(activeBefore[k]) ? activeBefore[k] : entry.before[k];
+      }
+      showRatios(restored);
+      appliedFace = activeBefore = null;
+      try { localStorage.removeItem(CALIBRATION_UNDO_KEY); } catch { /* 残っても、値が合わなければ使わない */ }
+    },
+  });
   $('btn-settings-home').addEventListener('click', openSettings);
   $('btn-ratio-save').addEventListener('click', () => {
     if (!readRatioTable()) return;
@@ -1775,43 +1833,15 @@ function bindSettings() {
       recompute();
     }
   });
-  $('btn-csv-template').addEventListener('click', async () => {
-    const template = [
-      '治療,部位,硬組織移動量mm,軟組織変化量mm',
-      '抜歯,上唇,6.0,-3.8',
-      '抜歯,下唇,4.5,-3.2',
-      '上顎前進,上唇,4.0,3.1',
-      '上顎前進,鼻下,4.0,1.3',
-      '上顎圧下,上唇,3.0,-1.2',
-      '上顎圧下,鼻下,3.0,-0.6',
-      '下顎後退,オトガイ,8.0,-7.4',
-      '下顎後退,下唇,8.0,-6.1',
-      'オトガイ形成,オトガイ,6.0,-5.1',
-      '頬骨縮小,頬骨,5.0,-3.0',
-      '',
-    ].join('\n');
-    const r = await saveFile('sample-cases.csv', new Blob([`﻿${template}`], { type: 'text/csv' }));
-    if (r === 'unavailable') {
-      $('csv-result').hidden = false;
-      $('csv-result').innerHTML = '<p class="status err">この環境ではファイルを保存できません。</p>';
-    }
-  });
   $('btn-ratio-reset').addEventListener('click', () => {
     buildRatioTable(DEFAULT_RATIOS);
-  });
-  $('btn-csv-import').addEventListener('click', () => $('csv-input').click());
-  $('csv-input').addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    importCsv(await file.text());
-    e.target.value = '';
   });
 }
 
 function buildRatioTable(ratios = state.ratios) {
   const rows = Object.keys(DEFAULT_RATIOS).map((key) => `
     <tr>
-      <td>${RATIO_LABELS[key] ?? key}</td>
+      <td><label for="ratio-${key}">${RATIO_LABELS[key] ?? key}</label></td>
       <td><input type="number" min="0" max="${MAX_RATIO}" step="any" inputmode="decimal" id="ratio-${key}" data-ratio="${key}" value="${ratios[key]}"></td>
     </tr>`).join('');
   $('ratio-table').innerHTML = `<table class="ratio-grid"><tbody>${rows}</tbody></table>`;
@@ -1830,58 +1860,6 @@ function readRatioTable() {
   }
   state.ratios = draft;
   return true;
-}
-
-// CSV の「治療:部位」→ 比率キーの対応表
-const CAL_MAP = {
-  '抜歯:上唇': 'upperLip_per_upperIncisorRetraction',
-  '抜歯:下唇': 'lowerLip_per_lowerIncisorRetraction',
-  '上顎前進:上唇': 'upperLip_per_maxillaAdvance',
-  '上顎前進:鼻下': 'noseBase_per_maxillaAdvance',
-  '上顎圧下:上唇': 'upperLipY_per_maxillaImpaction',
-  '上顎圧下:鼻下': 'noseBaseY_per_maxillaImpaction',
-  '下顎後退:オトガイ': 'chin_per_mandibleSetback',
-  '下顎後退:下唇': 'lowerLip_per_mandibleSetback',
-  'オトガイ形成:オトガイ': 'chin_per_genioAdvance',
-  '頬骨縮小:頬骨': 'zygoma_per_boneMove',
-};
-
-function importCsv(text) {
-  const lines = text.replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const groups = {};
-  let skipped = 0;
-  for (let i = 1; i < lines.length; i++) {
-    const cols = lines[i].split(',').map((c) => c.trim());
-    if (cols.length < 4) { skipped++; continue; }
-    const key = CAL_MAP[`${cols[0]}:${cols[1]}`];
-    const hard = parseFloat(cols[2]);
-    const soft = parseFloat(cols[3]);
-    if (!key || !Number.isFinite(hard) || !Number.isFinite(soft) || Math.abs(hard) < 0.5) { skipped++; continue; }
-    const ratio = Math.abs(soft / hard);
-    if (!isValidRatio(ratio)) { skipped++; continue; }
-    (groups[key] ??= []).push(ratio);
-  }
-  const resultEl = $('csv-result');
-  const entries = Object.entries(groups);
-  resultEl.hidden = false;
-  if (entries.length === 0) {
-    resultEl.innerHTML = `<p class="status err">有効なデータ行がありませんでした（スキップ: ${skipped}行）。CSVの形式をご確認ください。</p>`;
-    return;
-  }
-  const computed = entries.map(([key, arr]) => ({ key, n: arr.length, mean: arr.reduce((a, b) => a + b, 0) / arr.length }));
-  resultEl.innerHTML = `
-    <table>
-      <tr><th>項目</th><th>症例数</th><th>算出比率</th><th>現在値</th></tr>
-      ${computed.map((c) => `<tr><td>${RATIO_LABELS[c.key]}</td><td>${c.n}</td><td><strong>${c.mean.toFixed(2)}</strong></td><td>${state.ratios[c.key]}</td></tr>`).join('')}
-    </table>
-    <div class="btn-row">
-      <button id="btn-apply-csv" class="btn btn-primary btn-sm" type="button">算出比率を反映する</button>
-      <span class="hint">スキップ: ${skipped}行</span>
-    </div>`;
-  $('btn-apply-csv').addEventListener('click', () => {
-    for (const c of computed) $(`ratio-${c.key}`).value = c.mean.toFixed(2);
-    resultEl.innerHTML = `<p class="status ok">${computed.length}項目の比率を反映しました。「保存して閉じる」で確定します。</p>`;
-  });
 }
 
 // ---------------------------------------------------------------------------

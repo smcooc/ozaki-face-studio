@@ -6,7 +6,7 @@
 <title>OZAKI Face Studio | 尾崎矯正歯科クリニック</title>
 <meta name="theme-color" content="#173e40">
 <meta name="ozaki-app" content="facial-simulator">
-<meta name="ozaki-release" content="2026-12-05.1">
+<meta name="ozaki-release" content="2026-12-05.2">
 <!-- GitHub Pages（リンクを知っていれば開ける公開の場所）に置くため、検索に出さない。患者データは配信物に含まれない -->
 <meta name="robots" content="noindex, nofollow">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -325,22 +325,60 @@
   <p class="hint">硬組織（歯・骨）1mm の移動に対する軟組織の変化量の比率です。当院の過去症例データで調整できます。</p>
   <p class="hint">比率は0〜5の数で入力してください。0.60＝60%です。</p>
   <p id="ratio-status" class="status err" role="status"></p>
+  <button id="open-calibration" class="btn btn-primary" type="button">過去の症例で比率を合わせる</button>
   <div id="ratio-table"></div>
-  <h3>過去症例CSVから較正</h3>
-  <p class="hint">
-    CSV形式：<code>治療,部位,硬組織移動量mm,軟組織変化量mm</code>（1行目はヘッダ）。<br>
-    治療＝抜歯／上顎前進／上顎圧下／下顎後退／オトガイ形成／頬骨縮小、部位＝上唇／下唇／オトガイ／鼻下／頬骨。
-  </p>
-  <div class="btn-row">
-    <button id="btn-csv-import" class="btn" type="button">CSVを読み込む</button>
-    <input type="file" id="csv-input" accept=".csv,text/csv" hidden>
-    <button id="btn-csv-template" class="btn btn-ghost" type="button">CSVテンプレートを保存</button>
-  </div>
-  <div id="csv-result" hidden></div>
   <div class="btn-row dialog-actions">
     <button id="btn-ratio-reset" class="btn btn-ghost" type="button">初期値に戻す</button>
     <button id="btn-ratio-save" class="btn btn-primary" type="button">保存して閉じる</button>
   </div>
+</dialog>
+
+<!-- 比率を合わせるダイアログ（データ設定から開く。js/calibration-ui.js） -->
+<dialog id="cal-dialog" class="sheet" aria-labelledby="cal-title">
+  <div class="sheet-head"><h2 id="cal-title">過去の症例で比率を合わせる</h2><button type="button" class="icon-btn" data-close aria-label="閉じる">×</button></div>
+  <p>当院の術前・術後の記録から、この端末で使う比率（骨・歯が 1 mm 動いたときの、唇などの動き）を計算します。反映するのは、選んだ項目だけです。</p>
+  <p class="hint cal-notice">予測の確かさは、症例の数と測り方に左右されます。このアプリは医療機器ではありません。計算はこの端末の中だけで行い、外へは送りません。</p>
+  <section class="cal-section" aria-labelledby="cal-csv-title">
+    <h3 id="cal-csv-title">① 症例の CSV を読み込む</h3>
+    <p>1 行に 1 症例ずつ書きます。院内番号は書かなくてもかまいません。氏名は書かないでください。測っていない欄は空けておきます。</p>
+    <div class="btn-row">
+      <button id="btn-csv-template" class="btn" type="button">ひな形を保存</button>
+      <button id="btn-csv-import" class="btn btn-primary" type="button">CSV を読み込む</button>
+      <input type="file" id="csv-input" accept=".csv,text/csv" hidden>
+    </div>
+    <details class="cal-help"><summary>列の書き方と符号</summary>
+      <p>骨・歯と軟組織の両方に「術後 − 術前」の mm を書きます。前・上・外側がプラス、後ろ・下・内側がマイナスです。例：上顎前歯前後mm が −5、上唇前後mm が −3（比率 0.6）。</p>
+      <p>下顎が回転したときは、部位ごとの骨の前後の動き（回転も含めた合計の mm）を「オトガイ部の下顎骨前後mm」などに書きます。こちらを共通の「下顎骨前後mm」より先に使います。角度だけでは計算できません。</p>
+      <p>同じ軟組織の行に、骨・歯の動きが 2 つ以上あると（例：上顎前歯と上顎骨の両方）、どちらの比率か分けられないため、その組は使いません。</p>
+      <ul id="cal-columns"></ul>
+      <p>赤唇の見え方の比率は表示用で、ここでは合わせません。以前の「治療・部位」の形の CSV も読めます。Excel で保存した CSV（Shift_JIS）も読めます。</p>
+    </details>
+    <p id="cal-import-status" role="status"></p>
+    <details id="cal-notes" hidden><summary>使えなかった行を見る</summary><ul></ul></details>
+  </section>
+  <details id="cal-registry" class="cal-section"><summary>② 台帳の術前・術後の記録から測る</summary>
+    <p>同じ医院・同じ院内番号で保存した、術前と術後の正面写真を選びます。写真の顔の点から唇などの動きを測るので、骨・歯の動き（mm）だけを入れてください。表情・顔の向き・撮った時期をそろえてください。</p>
+    <label>術前の記録<select id="cal-before"><option value="">記録を選ぶ</option></select></label>
+    <label>術後の記録<select id="cal-after"><option value="">記録を選ぶ</option></select></label>
+    <button id="cal-measure" class="btn" type="button" disabled>写真の点から測る</button>
+    <p id="cal-pair-status" role="status"></p>
+    <div id="cal-pair-form" hidden>
+      <label>合わせる項目<select id="cal-pair-key"></select></label>
+      <p id="cal-observed"></p>
+      <label><span id="cal-hard-label"></span><input id="cal-hard" type="text" inputmode="decimal" autocomplete="off" placeholder="例：-4"></label>
+      <button id="cal-add" class="btn" type="button">この組を計算に加える</button>
+    </div>
+  </details>
+  <section class="cal-section" aria-labelledby="cal-result-title">
+    <h3 id="cal-result-title">計算の結果</h3>
+    <p id="cal-summary">CSV を読み込むか、台帳の記録を加えると、ここに結果が出ます。</p>
+    <div id="cal-results"></div>
+    <div class="btn-row">
+      <button id="btn-apply-csv" class="btn btn-primary" type="button" disabled>選んだ比率を反映</button>
+      <button id="cal-undo" class="btn" type="button" disabled>直前の反映を戻す</button>
+    </div>
+    <p id="cal-save-status" role="status"></p>
+  </section>
 </dialog>
 
 <div id="loading-overlay">

@@ -403,9 +403,27 @@ dialog::backdrop { background: rgba(10, 20, 28, 0.6); }
 .ratio-grid td { padding: 6px 4px; border-bottom: 1px solid var(--c-border); }
 .ratio-grid input { width: 74px; padding: 6px; border: 1px solid var(--c-border); border-radius: 6px; font-size: 0.88rem; text-align: right; }
 .dialog-actions { justify-content: flex-end; margin-top: 16px; }
-#csv-result { font-size: 0.8rem; margin-top: 10px; }
-#csv-result table { border-collapse: collapse; width: 100%; }
-#csv-result th, #csv-result td { border: 1px solid var(--c-border); padding: 5px 7px; text-align: left; }
+/* 比率を合わせる（calibration-ui.js）。iPhone の幅でも横にはみ出さない */
+#cal-dialog { overflow-wrap: anywhere; }
+#cal-dialog > p, .cal-section p, #cal-dialog li { line-height: 1.55; font-size: 0.85rem; }
+#cal-dialog p { margin: 0.5rem 0; }
+#cal-dialog summary { cursor: pointer; padding: 0.5rem 0; font-weight: 650; font-size: 0.88rem; }
+.cal-section { margin: 0.9rem 0 0; border-top: 1px solid var(--c-border); padding-top: 0.4rem; }
+.cal-section h3 { margin: 0.5rem 0; }
+.cal-notice { background: #f1f5f9; border-radius: 8px; padding: 0.45rem 0.6rem; }
+.cal-help ul, #cal-notes ul { margin: 0.3rem 0; padding-left: 1.2rem; }
+#cal-dialog label { display: block; margin: 0.6rem 0; font-size: 0.85rem; }
+#cal-dialog select, #cal-hard { display: block; width: 100%; min-height: 42px; margin-top: 4px; padding: 0.45rem; box-sizing: border-box; font: inherit; border: 1px solid var(--c-border); border-radius: 6px; background: #fff; }
+#cal-dialog .btn-row { flex-wrap: wrap; }
+.cal-card { border: 1px solid var(--c-border); border-radius: 9px; margin: 0.6rem 0; padding: 0.6rem 0.8rem; }
+.cal-card h4 { margin: 0; font-size: 0.9rem; }
+.cal-card .cal-estimate { font-weight: 650; font-size: 1rem; }
+.cal-card .cal-compare span { display: inline-block; margin-right: 1em; }
+.cal-card .cal-warn { color: #9a3412; }
+.cal-card .cal-hold { color: var(--c-muted, #555); font-weight: 600; }
+#cal-dialog .cal-choose { display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0.4rem 0 0; font-weight: 650; }
+.cal-choose input { width: 22px; height: 22px; margin: 0; flex: none; }
+#cal-dialog [role=status]:empty { display: none; }
 
 /* ------------------------------------------------------------------ 読み込み中 */
 #loading-overlay {
