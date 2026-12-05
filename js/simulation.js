@@ -127,6 +127,15 @@ export const MAX_RATIO = 5;
 export function isValidRatio(value) {
   return Number.isFinite(value) && value >= 0 && value <= MAX_RATIO;
 }
+/**
+ * 2026-12-05 より前に保存した比率（chin_per_genioSetback がない）を、保存したときと同じ予測になるよう補う。
+ * 後退の比率がなければ、前進の比率（以前は前後とも同じ値を使っていた）を入れる。元の物は変えない。
+ * @param {Record<string, number>} saved
+ */
+export function withSetbackFallback(saved) {
+  if (!saved || typeof saved !== 'object' || Object.hasOwn(saved, 'chin_per_genioSetback')) return saved;
+  return isValidRatio(saved.chin_per_genioAdvance) ? { ...saved, chin_per_genioSetback: saved.chin_per_genioAdvance } : saved;
+}
 
 export const DEFAULT_RATIOS = {
   upperLip_per_upperIncisorRetraction: 0.60,
@@ -141,6 +150,10 @@ export const DEFAULT_RATIOS = {
   lowerLip_per_mandibleSetback: 0.75,
   jawline_per_mandible: 0.85,
   chin_per_genioAdvance: 0.85,
+  // 2026-12-05 院長の決定（点検 A13）：オトガイ骨片を後ろへ下げるときの前後の比率は 0.55。San Miguel Moragas ら 2015（系統的レビュー）
+  // の後退 0.55（SOFT_TISSUE_RATIOS_2026-10-21.md [G1]）。前進・上下・左右は chin_per_genioAdvance のまま。
+  // この項目のない保存症例・再開用 JSON は、保存したときの予測を変えないよう chin_per_genioAdvance と同じ値で開く（withSetbackFallback）。
+  chin_per_genioSetback: 0.55,
   lipThinning_per_retraction: 0.20,
   // 頬骨縮小術: 骨片の内側移動 1mm に対する軟組織の変化（2026-10-21 追加）。Lim ら 2022 IJOMS 51(12):1556（CBCT、韓国人女性 n=21、
   // 骨切り線上の 4 点で 53〜67%）の抄録値から 0.60。原著の表は未確認（SOFT_TISSUE_RATIOS_2026-10-21.md）。設定画面・CSV 較正で変更できる。
@@ -158,7 +171,8 @@ export const RATIO_LABELS = {
   chin_per_mandibleSetback: '軟組織オトガイ ／ 下顎骨の移動 1mm（SSRO）',
   lowerLip_per_mandibleSetback: '下唇 ／ 下顎骨の移動 1mm（SSRO）',
   jawline_per_mandible: '下顎下縁の軟組織 ／ 下顎骨の移動 1mm',
-  chin_per_genioAdvance: '軟組織オトガイ ／ オトガイ骨片の移動 1mm',
+  chin_per_genioAdvance: '軟組織オトガイ ／ オトガイ骨片の移動 1mm（前進・上下・左右）',
+  chin_per_genioSetback: '軟組織オトガイ ／ オトガイ骨片の後退 1mm（前後）',
   lipThinning_per_retraction: '赤唇の見え方の減少 ／ 口唇後退 1mm（正貌表示用）',
   zygoma_per_boneMove: '頬骨部の軟組織 ／ 頬骨骨片の移動 1mm（頬骨縮小術）',
 };
@@ -518,10 +532,14 @@ export function buildFields(A, R) {
     ...set(CHIN_CORE, R.chin_per_mandibleSetback),
   ]));
   // オトガイ骨片：オトガイのみ。下唇・下顎外側は不動（オトガイ唇溝は中間値になる）
-  const chin = solve(new Map([
+  const chinField = (ratio) => solve(new Map([
     ...zone(upperZone, 0), ...set(ulCore, 0), ...set(llCore, 0), ...set(CHIN_FIXED, 0),
-    ...set(CHIN_CORE, R.chin_per_genioAdvance),
+    ...set(CHIN_CORE, ratio),
   ]));
+  const chin = chinField(R.chin_per_genioAdvance);
+  // 後ろへ下げる前後の成分だけに使う場（2026-12-05 院長の決定、A13）。同じ比率なら同じ場を使う（以前と同じ結果）
+  const setback = R.chin_per_genioSetback ?? R.chin_per_genioAdvance;
+  const chinBack = setback === R.chin_per_genioAdvance ? chin : chinField(setback);
   // 上顎（前後・左右成分）と（上下成分）
   const maxBase = (ul, base, tip) => new Map([
     ...zone(noseZone, 0), ...set(llCore, 0), ...set(CHIN_CORE, 0), ...set(JAW_BORDER, 0),
@@ -587,7 +605,7 @@ export function buildFields(A, R) {
   const alarL = alar(ALAR_L, rightSide, (i) => F[i][0] > midX + ALAR_CHEEK_MM * mm);
 
   // 口唇の移動（前後・上下・前歯からの追従）は支持面ごとの場、形の変化（厚み・めくれ・口の幅）は上の ul・ll を使う
-  return { mand, chin, maxA, maxV, ul, ll, ...lipMoveFields(A), gonR, gonL, zygR, zygL, noseTip, noseDorsum, alarR, alarL };
+  return { mand, chin, chinBack, maxA, maxV, ul, ll, ...lipMoveFields(A), gonR, gonL, zygR, zygL, noseTip, noseDorsum, alarR, alarL };
 }
 
 // ---------------------------------------------------------------------------
@@ -736,10 +754,11 @@ export function computeField(A, P, R) {
       dx += wM * m[0]; dy += wM * m[1]; dz += wM * m[2];
     }
     // オトガイ骨片（下顎とともに動いた後の相対移動）
-    const wC = fields.chin[i];
-    if (wC > 1e-4) {
+    // 前後の成分は、骨片がその点で後ろへ動くとき（m[2] < 0）だけ後退の場（chinBack）を使う（2026-12-05、A13）
+    const wC = fields.chin[i], wB = (fields.chinBack ?? fields.chin)[i];
+    if (wC > 1e-4 || wB > 1e-4) {
       const m = Xmand.linearF(Xchin.deltaF(q));
-      dx += wC * m[0]; dy += wC * m[1]; dz += wC * m[2];
+      dx += wC * m[0]; dy += wC * m[1]; dz += (m[2] < 0 ? wB : wC) * m[2];
     }
     // 上唇（上顎とともに）: 形の変化は唇の核の場、移動は支持面の場
     const wU = fields.ul[i], mU = fields.ulMove[i];

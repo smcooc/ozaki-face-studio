@@ -28,9 +28,11 @@ export const MEASURES = [
   ['chin_per_mandibleSetback', MAND, 'オトガイ前後mm', '0.80～1.05', [0.80, 1.05], LM.pogonion, 'z', 'オトガイ部の下顎骨前後mm'],
   ['lowerLip_per_mandibleSetback', MAND, '下唇前後mm', '後退 0.90～1.05（前後をまとめると 0.75～0.90）', [0.75, 1.05], LM.labraleInf, 'z', '下唇部の下顎骨前後mm'],
   ['jawline_per_mandible', MAND, '下顎下縁前後mm', '0.60～1.00（根拠は弱い）', [0.60, 1.00], null, null, '下縁部の下顎骨前後mm'],
-  ['chin_per_genioAdvance', 'オトガイ骨片前後mm', 'オトガイ前後mm', '前進 0.85～0.95／後退 0.55', [0.55, 0.95], LM.pogonion, 'z'],
+  // オトガイ骨片は向きで比率が違う（前進 0.85～0.95、後退 0.55）。骨片の移動の符号で分ける（2026-12-05、A13）。
+  ['chin_per_genioAdvance', 'オトガイ骨片前後mm', 'オトガイ前後mm', '前進 0.85～0.95', [0.85, 0.95], LM.pogonion, 'z', null, 1],
+  ['chin_per_genioSetback', 'オトガイ骨片前後mm', 'オトガイ前後mm', '後退 0.55（報告は少ない）', [0.45, 0.65], LM.pogonion, 'z', null, -1],
   ['zygoma_per_boneMove', '頬骨片内外mm', '頬骨部内外mm', '0.53～0.67', [0.53, 0.67], null, null],
-].map(([key, hard, soft, range, lit, point, axis, local]) => ({ key, hard, soft, range, lit, point, axis, local: local || null }));
+].map(([key, hard, soft, range, lit, point, axis, local, sign]) => ({ key, hard, soft, range, lit, point, axis, local: local || null, sign: sign || 0 }));
 
 /** ひな形の列（院内番号の後ろ）。同じ列を 2 回は並べない。 */
 export const CSV_COLUMNS = [...new Set(MEASURES.flatMap((m) => [m.hard, m.local, m.soft]).filter(Boolean))];
@@ -157,8 +159,10 @@ export function parseCalibrationCsv(text) {
         if (values[soft] == null) continue;
         // 同じ軟組織に 2 つ以上の骨・歯の移動が重なると、1 本の直線ではどちらの比率か分けられないので使わない。
         const moved = MEASURES.filter((m) => m.soft === soft)
-          .map((m) => ({ key: m.key, x: values[m.local] ?? values[m.hard] }))
-          .filter((v) => v.x != null && v.x !== 0);
+          .map((m) => ({ key: m.key, x: values[m.local] ?? values[m.hard], sign: m.sign }))
+          // 向きで比率の違う組（オトガイ骨片）は、骨の移動の符号が合う方だけに入れる
+          .filter((v) => v.x != null && v.x !== 0 && (!v.sign || Math.sign(v.x) === v.sign))
+          .map(({ key, x }) => ({ key, x }));
         if (moved.length === 1) { samples.push({ ...moved[0], y: values[soft], label }); added++; }
         else if (moved.length > 1) notes.push(`${line} 行目：${soft.replace(/mm$/, '')}は 2 つ以上の移動が重なるため使いませんでした。`);
       }

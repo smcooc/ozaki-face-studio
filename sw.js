@@ -4,7 +4,7 @@
  * 2回目以降はオフラインでも起動できるようにする。
  * ファイルを更新したら CACHE_VERSION を上げること（古いキャッシュは自動削除）。
  */
-const CACHE_VERSION = 'ozaki-sim-v29';
+const CACHE_VERSION = 'ozaki-sim-v30';
 
 const PRECACHE = [
   './',

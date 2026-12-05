@@ -5,7 +5,7 @@ import { parseScan } from './scan-ply.js';
  * 写真・推定顔表面・検出点・分析・症例を、通信せず端末内で汎用形式にする。
  * GLBは標準のm、PLY/CSVは推定mm。写真からの開いた表面であり、頭蓋スキャンではない。
  */
-import { PARAMS, DEFAULT_RATIOS, isValidRatio, MAX_RATIO } from './simulation.js';
+import { PARAMS, DEFAULT_RATIOS, isValidRatio, MAX_RATIO, withSetbackFallback } from './simulation.js';
 import { standardizedScore } from './analysis-charts.js';
 
 export const CASE_FORMAT = 'ozaki-facial-simulator-case';
@@ -312,7 +312,8 @@ const NEW_RATIO_KEYS = ['zygoma_per_boneMove'];
 /** 元写真・設定・解析結果・術前後の推定座標を1つのJSONにする。 */
 function validateRatios(input) {
   const ratios = { ...DEFAULT_RATIOS };
-  for (const [id, value] of Object.entries(input ?? {})) {
+  // 2026-12-05 より前の再開用 JSON は後退の比率を持たない。初期値（0.55）ではなく前進の比率で補い、保存したときの予測にする（A13）
+  for (const [id, value] of Object.entries(withSetbackFallback(input ?? {}))) {
     if (!own(DEFAULT_RATIOS, id) || !isValidRatio(value)) throw new Error(`軟組織の反応比率が不正です。0〜${MAX_RATIO}の数で入力してください（0.60＝60%）。`);
     ratios[id] = value;
   }

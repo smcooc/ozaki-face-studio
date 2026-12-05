@@ -16,7 +16,7 @@ import {
   initFaceEngine, detectFace, refineContourDepth, supportsWasmSimd, getMeshTopology,
 } from './face-engine.js';
 import {
-  PARAM_GROUPS, PARAMS, PRESETS, DEFAULT_RATIOS, RATIO_LABELS, LM, MAX_RATIO, isValidRatio,
+  PARAM_GROUPS, PARAMS, PRESETS, DEFAULT_RATIOS, RATIO_LABELS, LM, MAX_RATIO, isValidRatio, withSetbackFallback,
   defaultParams, presetParams, buildAnatomy, buildFields, computeField, measure, describeParams, buildAdjacency,
 } from './simulation.js';
 import { triangulate, filterSliverTriangles, withBorderPoints, drawWarped } from './warp.js';
@@ -613,7 +613,8 @@ async function handleNewPhoto(source, restore = null, originalFile = null, reque
     const ratios = restore?.ratios ? { ...DEFAULT_RATIOS } : loadRatios();
     if (restore?.ratios) {
       const invalid = [];
-      for (const [id, value] of Object.entries(restore.ratios)) {
+      // 2026-12-05 より前の症例は後退の比率を持たない。保存したときと同じ予測になるよう前進の比率で補う（A13）
+      for (const [id, value] of Object.entries(withSetbackFallback(restore.ratios))) {
         if (Object.hasOwn(DEFAULT_RATIOS, id) && isValidRatio(value)) ratios[id] = value;
         else invalid.push(`${RATIO_LABELS[id] || id}（${String(value).slice(0, 20)}）`);
       }
@@ -1531,6 +1532,7 @@ function followFactor(h, axis) {
   else if (param.startsWith('ll.')) v = f.ll[i];
   else if (param.startsWith('max.')) v = axis === 'y' ? f.maxV[i] : f.maxA[i];
   else if (param.startsWith('mand.')) v = f.mand[i];
+  else if (param === 'chin.ap' && axis === 'z' && state.params['chin.ap'] < 0 && f.chinBack) v = f.chinBack[i];   // 後ろへ下げる前後は後退の比率（A13）
   else if (param.startsWith('chin.')) v = f.chin[i];
   return Math.max(0.2, v);
 }
