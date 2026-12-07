@@ -1,4 +1,5 @@
 import { bindCalibration } from './calibration-ui.js';
+import { scaledPhotoSize, tryResizeJpeg } from './photo-resize.js';
 import { createCaptureUI } from './capture-ui.js';
 import { createClinicalUI } from './clinical-ui.js';
 import { createBackupUI } from './backup-ui.js';
@@ -22,7 +23,7 @@ import {
 import { triangulate, filterSliverTriangles, withBorderPoints, drawWarped } from './warp.js';
 import { Viewer3D, GHOST_LIPS } from './viewer3d.js';
 import { buildMouth } from './mouth.js';
-import { saveCase, listCases, getCase, deleteCase } from './cases.js';
+import { saveCase, listCases, getCase, deleteCase, refreshCaseSizes } from './cases.js';
 import { applyLipClosure } from './lip-closure.js';
 import { createAnalysisUI, DEFAULT_ANALYSIS_OPTIONS } from './analysis-ui.js';
 import { validateFaceSnapshot, buildExportModel, createPly, createGlb, canvasBlob, createCaseBlob, parseCaseFile, PATIENT_IMAGE_NOTICE } from './exports.js';
@@ -111,7 +112,7 @@ const $ = (id) => document.getElementById(id);
 // ---------------------------------------------------------------------------
 async function main() {
   storageGuard = createStorageGuard({ embedded: IS_EMBEDDED, refreshCases: refreshCaseList });
-  backupUI = createBackupUI({ listCases, getCase, saveFile, refreshCases: refreshCaseList, onBackup: async (info) => {
+  backupUI = createBackupUI({ listCases, getCase, saveFile, refreshCases: refreshCaseList, updateCaseSizes: refreshCaseSizes, onBackup: async (info) => {
     await storageGuard.recordBackup(info);
     await refreshCaseList();
   } });
@@ -275,7 +276,9 @@ function cancelPhotoLoads() {
   if (pending !== null) setStatus('', '写真の読み込みを中止しました。');
 }
 async function loadPhotoFile(file, restore, request) {
-  const img = await loadImageFile(file);
+  if (!restore) setStatus('busy', '写真を読み込み、処理用の大きさに整えています…');
+  // 検出点付きの旧症例は原本から再開する場合も当時と同じ画素を使う。
+  const img = await loadImageFile(file, !restore?.faceSnapshot);
   return handleNewPhoto(img, restore, restore ? null : file, request);
 }
 async function importCaseFile(file) {
@@ -542,7 +545,9 @@ async function finishAutoCapture(result, camera = null) {
 }
 
 /** EXIF の回転を反映して画像を読み込む（iPhone 写真対応） */
-async function loadImageFile(file) {
+async function loadImageFile(file, resize = true) {
+  const resized = resize ? await tryResizeJpeg(file, MAX_IMAGE_SIZE) : null;
+  if (resized) return resized;
   if (typeof createImageBitmap === 'function') {
     try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch {
       try { return await createImageBitmap(file); } catch { /* 下へ */ }
@@ -565,10 +570,8 @@ async function handleNewPhoto(source, restore = null, originalFile = null, reque
     try {
       const sw = source.videoWidth || source.naturalWidth || source.width;
       const sh = source.videoHeight || source.naturalHeight || source.height;
-      const scale = Math.min(1, MAX_IMAGE_SIZE / Math.max(sw, sh));
       canvas = document.createElement('canvas');
-      canvas.width = Math.round(sw * scale);
-      canvas.height = Math.round(sh * scale);
+      [canvas.width, canvas.height] = scaledPhotoSize(sw, sh, MAX_IMAGE_SIZE);
       canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
       original = originalFile || restore?.originalPhoto || restore?.originalPhotoBlob ||
         (typeof source.toBlob === 'function' ? await toBlob(source, 'image/png') : null);
@@ -801,9 +804,9 @@ function scheduleRebuild() {
 
 function showPreview(canvas) {
   const dst = $('photo-canvas');
-  dst.width = canvas.width;
-  dst.height = canvas.height;
-  dst.getContext('2d').drawImage(canvas, 0, 0);
+  // 下のプレビューでも処理済みキャンバスを使い、同じ画素をもう一枚持たない。
+  canvas.id = dst.id;
+  dst.replaceWith(canvas);
   $('photo-preview-wrap').hidden = false;
 }
 
@@ -2013,9 +2016,8 @@ async function decodeProfilePhoto(blob, current) {
     img = await loadImageFile(blob);
     if (!current()) return null;
     const sw = img.width || img.naturalWidth, sh = img.height || img.naturalHeight;
-    const k = Math.min(1, MAX_IMAGE_SIZE / Math.max(sw, sh));
     const src = document.createElement('canvas');
-    src.width = Math.round(sw * k); src.height = Math.round(sh * k);
+    [src.width, src.height] = scaledPhotoSize(sw, sh, MAX_IMAGE_SIZE);
     src.getContext('2d').drawImage(img, 0, 0, src.width, src.height);
     return src;
   } catch (err) {
@@ -2361,6 +2363,7 @@ async function refreshCaseList() {
     return;
   }
   const total = cases.length;
+  const allCases = cases;
   storageGuard?.refresh(cases).catch((e) => console.error(e));   // 絞り込む前の全症例で、最後のバックアップのあとの保存を数える
   if (clinicalUI) cases = clinicalUI.filterCases(cases);
   if ($('case-count')) $('case-count').textContent = `${cases.length}件を表示（保存済み ${total}件）`;
@@ -2376,6 +2379,8 @@ async function refreshCaseList() {
       <button type="button" class="btn btn-sm btn-ghost" data-del>削除</button>`;
     row.querySelector('b').textContent = c.label;
     const tags = document.createElement('span'); tags.textContent = [c.clinical?.caseNo, c.clinical?.chartNo && `院内 ${c.clinical.chartNo}`, c.clinical?.patientId, ...(c.clinical?.categories || []), c.clinical?.skeletalClass && c.clinical.skeletalClass !== 'unknown' ? `Class ${c.clinical.skeletalClass}` : '', c.clinical?.status === 'confirmed' ? '医師確認済み' : '未確認・候補'].filter(Boolean).join(' ／ '); row.querySelector('.case-meta').append(tags);
+    const unfit = backupUI?.caseNote?.(c);   // バックアップに入らない症例の印（索引だけを見る。写真は読まない。2026-12-08 B11）
+    if (unfit) row.querySelector('.case-meta').append(unfit);
     if (backupUI) row.querySelector('.case-meta').append(backupUI.vaultHandoffButton(c));   // 保管庫へ渡す写真（ZIP）
     row.querySelector('[data-open]').addEventListener('click', () => openCase(c.id));
     const del = row.querySelector('[data-del]');
@@ -2391,7 +2396,7 @@ async function refreshCaseList() {
     });
     list.appendChild(row);
   }
-  backupUI?.refresh?.();   // 保管庫へ渡す症例の選択肢も、保存・削除のたびに作り直す
+  backupUI?.refresh?.(allCases);   // 台帳と保管庫の選択肢で、読み込んだ索引を使う
 }
 
 async function openCase(id) {
@@ -2413,7 +2418,7 @@ async function openCase(id) {
 
 // デバッグ・自動テスト用（アプリの動作には影響しない）
 // lib: 自動テストが Artifact 版（1 ファイルに束ねた配信で個別モジュールを import できない）でも同じ関数を使うための参照
-window.__sim = { lib: { buildExportModel, createPly, createGlb, canvasBlob, createCaseBlob, parseCaseFile, fuseDepth, depthFusionRecord, buildTransfer, modelFrameFromF }, state, setParam, applyPreset, resetAll, setDepthFusion, setMode, setLipClosure, changeAnalysisOptions, undo, redo, finishAlign, loadProfilePhoto, rebuildModel, selectGroup, get captureUI() { return captureUI; }, get clinicalUI() { return clinicalUI; }, get viewer() { return viewer; }, get analysisUI() { return analysisUI; }, get explanationUI() { return explanationUI; }, get guideUI() { return guideUI; }, LM };
+window.__sim = { lib: { buildExportModel, createPly, createGlb, canvasBlob, createCaseBlob, parseCaseFile, fuseDepth, depthFusionRecord, buildTransfer, modelFrameFromF, tryResizeJpeg }, state, setParam, applyPreset, resetAll, setDepthFusion, setMode, setLipClosure, changeAnalysisOptions, undo, redo, finishAlign, loadProfilePhoto, rebuildModel, selectGroup, get captureUI() { return captureUI; }, get clinicalUI() { return clinicalUI; }, get viewer() { return viewer; }, get analysisUI() { return analysisUI; }, get explanationUI() { return explanationUI; }, get guideUI() { return guideUI; }, LM };
 
 main().catch((err) => {
   console.error(err);

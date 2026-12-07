@@ -4,7 +4,7 @@
  * 2回目以降はオフラインでも起動できるようにする。
  * ファイルを更新したら CACHE_VERSION を上げること（古いキャッシュは自動削除）。
  */
-const CACHE_VERSION = 'ozaki-sim-v30';
+const CACHE_VERSION = 'ozaki-sim-v31';
 
 const PRECACHE = [
   './',
@@ -42,6 +42,7 @@ const PRECACHE = [
   './js/warp.js',
   './js/viewer3d.js',
   './js/photo-context.js',
+  './js/photo-resize.js',
   './js/mouth.js',
   './js/cases.js',
   './vendor/three.module.min.js',

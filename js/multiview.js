@@ -32,6 +32,7 @@
  * fuseDepth は純粋関数（DOM・MediaPipe 非依存）。検出は detectViewLandmarks に分けてある。
  */
 import { detectFace, refineContourDepth } from './face-engine.js';
+import { scaledPhotoSize, tryResizeJpeg } from './photo-resize.js';
 
 export const DEPTH_FUSION_SCHEMA = 'ozaki-depth-fusion/1';
 export const NASION = 168;
@@ -796,21 +797,23 @@ export function validateDepthFusion(input, pointCount) {
  */
 export async function detectViewLandmarks(blob, { maxSize = 2048 } = {}) {
   if (!(blob instanceof Blob)) return { view: null, reason: '追加写真がありません。' };
-  let bmp = null;
-  try { bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch {
-    try { bmp = await createImageBitmap(blob); } catch { return { view: null, reason: '追加写真を読み込めませんでした（対応していない画像形式の可能性）。' }; }
+  let bmp = await tryResizeJpeg(blob, maxSize);
+  if (!bmp) {
+    try { bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch {
+      try { bmp = await createImageBitmap(blob); } catch { return { view: null, reason: '追加写真を読み込めませんでした（対応していない画像形式の可能性）。' }; }
+    }
   }
+  const canvas = document.createElement('canvas');
   try {
-    const k = Math.min(1, maxSize / Math.max(bmp.width, bmp.height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(bmp.width * k));
-    canvas.height = Math.max(1, Math.round(bmp.height * k));
+    [canvas.width, canvas.height] = scaledPhotoSize(bmp.width, bmp.height, maxSize).map(n => Math.max(1, n));
     canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  } finally { bmp.close?.(); }
+  try {
     let face;
     try { face = detectFace(canvas); } catch (err) { return { view: null, reason: `顔検出を実行できませんでした（${err.message}）。` }; }
     if (!face) return { view: null, reason: '追加写真で顔を検出できませんでした。真横（90°）に近い写真は検出できないため、斜め 30〜70° の写真を使うか、従来の 3 点側貌合わせを使ってください。' };
     return { view: { points: face.points, norm: face.norm, width: face.width, height: face.height, pxPerMm: face.pxPerMm }, reason: '' };
   } finally {
-    if (typeof bmp.close === 'function') bmp.close();
+    canvas.width = 0;
   }
 }

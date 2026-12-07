@@ -82,6 +82,13 @@ html.ws-open, html.ws-open body { overflow: hidden; overscroll-behavior: none; }
 .backup-crypto { margin: 6px 0 4px; }
 .backup-check { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 6px; }
 .backup-check input { width: 20px; height: 20px; flex: none; }
+/* バックアップに入らない症例（作る前の確認と台帳の行の印。2026-12-08 点検 B11） */
+.backup-fit { margin: 6px 0 10px; padding: 8px 10px; border-radius: 10px; background: #fff4e0; border: 1px solid var(--c-accent); line-height: 1.5; }
+.backup-fit-title { margin: 0 0 4px; font-weight: 700; }
+.backup-fit-list { margin: 0 0 6px; padding-left: 1.2em; font-size: 0.85rem; }
+.backup-fit-list li { margin: 2px 0; overflow-wrap: anywhere; }
+.backup-fit-advice .hint { margin: 4px 0; }
+.case-meta .case-unfit { color: #9a3412; font-weight: 600; }
 /* 動画から自動で選ぶ：読み込み中の動画は画面に出さない（iPhone でフレームを描けるよう、display:none ではなく見えない大きさで置く） */
 /* 端末の中の症例を守る（storage-guard.js、2026-11-15） */
 .storage-guard { margin: 4px 0 10px; }

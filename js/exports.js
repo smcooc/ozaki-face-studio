@@ -1,4 +1,4 @@
-import { clinicalRecord, validateCapture, CAPTURE_SLOTS } from './studio-data.js';
+import { clinicalRecord, validateCapture, CAPTURE_SLOTS, MAX_CAPTURE_FILE_BYTES } from './studio-data.js';
 import { parseScan } from './scan-ply.js';
 /**
  * exports.js
@@ -11,6 +11,8 @@ import { standardizedScore } from './analysis-charts.js';
 export const CASE_FORMAT = 'ozaki-facial-simulator-case';
 const CASE_VERSION = 1;
 export const MAX_CASE_BYTES = 100 * 1024 * 1024;
+/** 再開用 JSON に入れられる写真の形式。バックアップの判定（backup.js）も同じ一覧を使う（2026-12-08 点検 B11）。 */
+export const CASE_PHOTO_TYPES = Object.freeze(['image/png', 'image/jpeg', 'image/webp']);
 export const PATIENT_IMAGE_NOTICE = '参考の予測です。実際の治療結果を保証するものではありません。本アプリは医療機器ではありません。';
 
 export function labelPredictionImage(source, stage) {
@@ -274,28 +276,41 @@ export function analysisCsv(analysis, { label = '', fieldMode = 'display', scale
 }
 
 async function encodePhoto(blob, attachment = null) {
-  if (!(blob instanceof Blob) || !['image/png', 'image/jpeg', 'image/webp'].includes(blob.type)) throw new Error('写真の形式が対応していません。PNG・JPEG・WebPを使用してください。');
+  if (!(blob instanceof Blob) || !CASE_PHOTO_TYPES.includes(blob.type)) throw new Error('写真の形式が対応していません。PNG・JPEG・WebPを使用してください。');
   return encodeBinary(blob, attachment);
 }
 
 async function encodeBinary(blob, attachment) {
   if (attachment) return { mimeType: blob.type, byteLength: blob.size, attachment: attachment(blob) };
   const bytes = new Uint8Array(await blob.arrayBuffer());
+  return { mimeType: blob.type, base64: encodeBase64(bytes), byteLength: bytes.length };
+}
+
+function encodeBase64(bytes) {
+  if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
   let binary = '';
   for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
-  return { mimeType: blob.type, base64: btoa(binary), byteLength: bytes.length };
+  return btoa(binary);
+}
+
+function decodeBase64(base64) {
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(base64);
+  const binary = atob(base64);
+  // Uint8Array.from(文字列) は各バイトを一時配列に集める。書き込み先を先に確保する。
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 async function decodePhoto(photo, attachment) {
-  if (!photo || !['image/png', 'image/jpeg', 'image/webp'].includes(photo.mimeType)) throw new Error('症例の写真データが不正です。');
+  if (!photo || !CASE_PHOTO_TYPES.includes(photo.mimeType)) throw new Error('症例の写真データが不正です。');
   let blob;
   if (photo.attachment != null) {
     if (!attachment) throw new Error('ZIPの中の写真です。元のZIPをバックアップから復元してください。');
     blob = await attachment(photo.attachment, photo.byteLength, MAX_CASE_BYTES);
   } else {
     if (typeof photo.base64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(photo.base64)) throw new Error('症例の写真データが不正です。');
-    const binary = atob(photo.base64);
-    blob = new Blob([Uint8Array.from(binary, c => c.charCodeAt(0))], { type: photo.mimeType });
+    blob = new Blob([decodeBase64(photo.base64)], { type: photo.mimeType });
   }
   if (!blob.size || blob.size > MAX_CASE_BYTES || (photo.byteLength !== undefined && photo.byteLength !== blob.size)) throw new Error('症例の写真サイズが不正です。');
   const bytes = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
@@ -334,8 +349,8 @@ export async function createCaseBlob({ label = '', preset = 'none', params, dept
     label, preset, params: changedParams, depth, ratios: savedRatios, lipClosure: closureOptions(lipClosure), analysisOptions,
     clinical: clinical ? clinicalRecord(clinical) : null, capture: await encodeCapture(capture, attachment),
     photo: await encodePhoto(await canvasBlob(photoCanvas), attachment),
-    originalPhoto: originalPhotoBlob && ['image/png', 'image/jpeg', 'image/webp'].includes(originalPhotoBlob.type) ? await encodePhoto(originalPhotoBlob, attachment) : null,
-    originalPhotoNote: originalPhotoBlob && !['image/png', 'image/jpeg', 'image/webp'].includes(originalPhotoBlob.type) ? '撮影元形式は非対応のため処理用PNGを保存。元ファイルは別途保存してください。' : null,
+    originalPhoto: originalPhotoBlob && CASE_PHOTO_TYPES.includes(originalPhotoBlob.type) ? await encodePhoto(originalPhotoBlob, attachment) : null,
+    originalPhotoNote: originalPhotoBlob && !CASE_PHOTO_TYPES.includes(originalPhotoBlob.type) ? '撮影元形式は非対応のため処理用PNGを保存。元ファイルは別途保存してください。' : null,
     profile: profile?.src ? { photo: await encodePhoto(await canvasBlob(profile.src), attachment), ...Object.fromEntries(['flip', 'scale', 'dy', 'dz', 'rot', 'opacity'].map((k) => [k, profile[k]])) } : null,
     snapshot: { face, field: field ? { d3: field.d3, d2: field.d2, dF: field.dF, autoRotDeg: field.autoRotDeg, lipClosure: field.lipClosure } : null, model, analysis },
     restoreNote: '処理用写真・平滑化済みの検出点・設定を保存。再読込時は保存した検出点を利用し、深度の再平滑化は行わない。治療計算は現在の版を使うため、版の違いにより結果が変わることがあります。',
@@ -454,9 +469,8 @@ async function encodeCapture(capture, attachment) {
     scan = { name, source, unit, fit, byteLength: blob.size, attachment: attachment(blob) };
   } else if (c.scan) {
     const bytes = new Uint8Array(await c.scan.blob.arrayBuffer());
-    let binary=''; for(let i=0;i<bytes.length;i+=32768) binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
     // fit（ozaki-scan-fit/1）は顔モデルへの位置合わせ。旧版のアプリは知らないキーとして無視する
-    scan={name:c.scan.name,source:c.scan.source,unit:c.scan.unit,base64:btoa(binary),byteLength:bytes.length,fit:c.scan.fit?plainCopy(c.scan.fit):null};
+    scan={name:c.scan.name,source:c.scan.source,unit:c.scan.unit,base64:encodeBase64(bytes),byteLength:bytes.length,fit:c.scan.fit?plainCopy(c.scan.fit):null};
   }
   return { photos, originalPhotos, trace:c.trace, scan, depthFusion:c.depthFusion?plainCopy(c.depthFusion):null,
     camera:c.camera, sideColor:c.sideColor, sideViews:c.sideViews };
@@ -464,7 +478,7 @@ async function encodeCapture(capture, attachment) {
 async function decodeCapture(input, attachment) {
   if (!input) return validateCapture();
   const photos={}; for(const key of Object.keys(CAPTURE_SLOTS)) if(input.photos?.[key]) photos[key]=await decodePhoto(input.photos[key], attachment);
-  const originalPhotos = {}, limit = 40 * 1024 * 1024;
+  const originalPhotos = {}, limit = MAX_CAPTURE_FILE_BYTES;
   for (const key of Object.keys(photos)) {
     const raw = input.originalPhotos?.[key];
     if (!raw) continue;
@@ -476,7 +490,7 @@ async function decodeCapture(input, attachment) {
       if (typeof raw.base64 !== 'string' || raw.base64.length !== Math.ceil(raw.byteLength / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(raw.base64)) {
         throw new Error('追加写真の原本データが不正です。');
       }
-      blob = new Blob([Uint8Array.from(atob(raw.base64), c => c.charCodeAt(0))]);
+      blob = new Blob([decodeBase64(raw.base64)]);
     }
     if (blob.size !== raw.byteLength) throw new Error('追加写真の原本サイズが不正です。');
     originalPhotos[key] = blob.slice(0, blob.size, mime);
@@ -488,8 +502,7 @@ async function decodeCapture(input, attachment) {
     if (s.attachment != null && attachment) blob = await attachment(s.attachment, s.byteLength, limit);
     else {
       if(typeof s.base64!=='string'||s.base64.length>56*1024*1024||!/^[A-Za-z0-9+/]*={0,2}$/.test(s.base64)) throw new Error('スキャンの保存形式が不正です。');
-      const binary = atob(s.base64);
-      blob = new Blob([Uint8Array.from(binary, c => c.charCodeAt(0))], { type:'application/octet-stream' });
+      blob = new Blob([decodeBase64(s.base64)], { type:'application/octet-stream' });
     }
     if (blob.size !== s.byteLength || blob.size > limit) throw new Error('スキャンのサイズが不正です。');
     parseScan(await blob.arrayBuffer(), typeof s.name === 'string' ? s.name : '');

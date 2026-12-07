@@ -120,6 +120,8 @@ export function faceSnapshotForSave(face, fusion) {
   if (copy?.points && Array.isArray(front) && front.length <= copy.points.length) front.forEach((z, i) => { if (Number.isFinite(z)) copy.points[i].z = z; });
   return copy;
 }
+/** 追加写真の原本・スキャン 1 つの上限（40MB）。保存・再開・バックアップの判定（backup.js の BACKUP_LIMITS）で同じ値を使う。 */
+export const MAX_CAPTURE_FILE_BYTES = 40 * 1024 * 1024;
 export function validateCapture(input = {}) {
   const out = { photos: {}, trace: null, scan: null, depthFusion: null, sideColor: input.sideColor !== false, sideViews: {} };
   if (['user', 'environment'].includes(input.camera?.facing)) {
@@ -132,7 +134,7 @@ export function validateCapture(input = {}) {
   for (const key of Object.keys(out.photos)) {
     const original = input.originalPhotos?.[key];
     if (!(original instanceof Blob)) continue;
-    if (!original.size || original.size > 40 * 1024 * 1024) throw new Error('追加写真の原本は40MB以下にしてください。');
+    if (!original.size || original.size > MAX_CAPTURE_FILE_BYTES) throw new Error('追加写真の原本は40MB以下にしてください。');
     (out.originalPhotos ??= {})[key] = original;
   }
   // 自動撮影時の検出点を保つ。旧症例や不完全な補助情報は元写真から再検出できる。
@@ -151,7 +153,7 @@ export function validateCapture(input = {}) {
     if (!out.photos[out.trace.slot]) throw new Error('輪郭補正に使った側面写真がありません。');
   }
   if (input.scan?.blob instanceof Blob) {
-    if (input.scan.blob.size > 40 * 1024 * 1024) throw new Error('スキャンは40MB以下にしてください。');
+    if (input.scan.blob.size > MAX_CAPTURE_FILE_BYTES) throw new Error('スキャンは40MB以下にしてください。');
     out.scan = { blob: input.scan.blob, name: text(input.scan.name, 120), source: text(input.scan.source, 100), unit: ['mm','m'].includes(input.scan.unit) ? input.scan.unit : 'unknown' };
     // 顔モデルへの位置合わせ（ozaki-scan-fit/1）。旧データには無い。壊れていれば本体と同様に例外
     if (input.scan.fit != null) out.scan.fit = validateScanFit(input.scan.fit);

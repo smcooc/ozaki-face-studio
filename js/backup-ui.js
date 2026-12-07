@@ -7,8 +7,9 @@
  *   refreshCases … 復元後に台帳を描き直す（app.js の refreshCaseList）。
  *   saveCase … 省略可。渡すなら savedAt を保って保存する関数（cases.js の saveCase は現在時刻で上書きするため既定では使わない）。
  *   partBytes … 省略可。1 個の ZIP の目安上限（既定 1.5GB）。検査では .backup-tools の data-part-bytes でも小さくできる。
- * 戻り値: { vaultHandoffButton(record), refresh(), backup(), restore(files), handoff(record) }
+ * 戻り値: { vaultHandoffButton(record), caseNote(summary), refresh(), backup(), restore(files), handoff(record) }
  *   vaultHandoffButton(record) は台帳の各行に付けるボタン（行への追加は app.js 側）。
+ *   caseNote(summary) はバックアップに入らない症例の行に付ける印（入る・分からないときは null。行への追加は app.js 側）。
  *   refresh() は保管庫の症例選択を台帳から作り直す。何度呼んでもよい（実行中の呼び出しはまとめ、内容が同じなら DOM を変えない）。
  *   台帳の保存・削除のあと（app.js の refreshCaseList の最後）に呼ぶ想定。
  * 台帳が大きいときは part1・part2… の複数の ZIP に分けて 1 つずつ保存する。保存できなかった part は、表示されるボタンで保存し直せる。
@@ -19,8 +20,15 @@
  * 2026-11-15: 「バックアップする症例」で 1 件だけを選んで書き出せる（例：iPhone で撮って iPad で説明する。中身は全症例の
  * バックアップと同じ形式なので、移した先の「バックアップから復元」で戻る）。全症例をすべて保存し終えたときだけ
  * onBackup({ count, encrypted, keys }) を呼ぶ（1 件だけのときは呼ばない）。
+ * 2026-12-08（点検 B11）: 症例ごとにバックアップに入るかを、作る前に知らせる。判定は backup.js の checkCaseBackup
+ *   （estimateBackup・createBackup と同じ関数・同じ上限）。入らない症例があれば、件数・症例名・何が大きすぎるか・できることを
+ *   出し、「入る症例だけで作る」か「作らない」かを選んでもらう（黙って抜かさない）。入る症例だけで作ると、入らない症例は
+ *   index.json の failed に理由付きで残り、「最後のバックアップ」は記録しない（今までの failed と同じ扱い）。1 件だけ移すときに
+ *   その症例が入らなければ、作らずに知らせる。台帳の行の印は caseNote(summary)（索引だけを見る。app.js の refreshCaseList が付ける）。
+ *   updateCaseSizes … 省略可。cases.js の refreshCaseSizes。大きさの記録が無い古い索引の行を、作成時に読んだついでに作り直す。
+ *   検査では .backup-tools の data-backup-limits（JSON。既定より小さい値だけ効く）で上限を小さくできる。
  */
-import { PART_BYTES, createBackup, estimateBackup, restoreBackup, saveRestoredCase } from './backup.js';
+import { PART_BYTES, BACKUP_LIMITS, createBackup, estimateBackup, restoreBackup, saveRestoredCase, checkIndexedCase } from './backup.js';
 import { encryptBackup, decryptBackup, needsDecryption, passwordProblem, ENCRYPTED_EXT, MIN_PASSWORD } from './backup-crypto.js';
 import { createVaultHandoff, vaultHandoffFileName } from './vault-handoff.js';
 
@@ -38,8 +46,31 @@ const MISSING_SCOPE = 'missing';
 const ALL_LABEL = '全症例をバックアップ（写真込み）', ONE_LABEL = '選んだ症例を書き出す（写真込み）';
 const mb = (bytes) => `${(bytes / 1048576).toFixed(1)}MB`;
 const sizeText = (bytes) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)}GB` : mb(bytes);
+/**
+ * 入らない理由ごとの「どうすればよいか」（2026-12-08 B11）。アプリの中で実際にできる操作だけを書く（ボタンの名前はコードで確かめた）。
+ *   開けない症例: studio-data.js の validateCapture は、40MB を超える（または空の）追加写真の原本と 40MB を超えるスキャンを読まない。
+ *   保存し直し: app.js の症例保存は、正面の処理用の写真と側貌合わせの写真をその場で作り直すが、正面の撮影元と追加写真・スキャンはそのまま入れる。
+ */
+const CANNOT_OPEN = (p) => p.item === 'captureOriginal' || (p.item === 'scan' && p.kind !== 'empty');
+const FIT_ADVICE = [
+  [(p) => p.item === 'photo', '正面の写真（処理用）：台帳でその症例を「開く」→「症例保存」で保存し直すと、作り直されます。'],
+  [(p) => p.item === 'profile', '側貌合わせの写真：台帳でその症例を「開く」→「症例保存」で保存し直すと、作り直されます。直らないときは、「側貌合わせ」タブで「写真を外す」か「側貌写真を替える」をしてから保存し直します。'],
+  [(p) => p.item === 'original', '正面の撮影元の写真：アプリの中では、小さくすることも外すこともできません。元の写真は「開く」→「写真を追加」の「① 正面」で「拡大・保存」→「元の写真を保存」で、ファイルに残せます。症例に入れ直すときは、小さい写真を「写真を選択」で読み込んで、新しく保存します（調整と症例番号は入れ直しです）。'],
+  [(p) => p.item === 'capturePhoto', '追加写真：「開く」→「写真を追加」で、その向きの「削除」か、写真の選び直し（40MB 以下）→「症例保存」で保存し直します。'],
+  [(p) => p.item === 'scan' && p.kind === 'empty', '空のスキャン：「開く」→「写真を追加」で「取り外す」→「症例保存」で保存し直します。'],
+  [CANNOT_OPEN, '40MB を超える（または空の）追加写真の原本・40MB を超えるスキャンがある症例は、この版のアプリでは開けないため、アプリの中では直せません。症例はこの端末の台帳にそのまま残ります。写真だけなら、台帳の「保管庫へ」で書き出せます（スキャンは入りません）。'],
+  [(p) => p.item === 'caseFile' || p.item === 'caseTotal', '症例全体が大きすぎます：「開く」→「写真を追加」で、要らない追加写真の「削除」や、スキャンの「元のファイルを保存」→「取り外す」をしてから、「症例保存」で保存し直します。'],
+];
+const FIT_RESAVE = '保存し直すと、台帳に新しい記録が増えます（前の記録もそのまま残り、前の記録はバックアップに入りません）。新しい記録を開いて確かめてから、要らない前の記録は台帳の「削除」で消せます（消すと元に戻せません）。';
+/** 入らない症例の問題（judge の problems）から、出す案内を選ぶ。 */
+function fitAdvice(problems) {
+  const lines = FIT_ADVICE.filter(([match]) => problems.some(match)).map(([, line]) => line);
+  if (problems.some((p) => !CANNOT_OPEN(p))) lines.push(FIT_RESAVE);
+  return lines;
+}
+const dateText = (ms) => Number.isFinite(ms) ? new Date(ms).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' }) : '';
 
-export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase, saveFile, refreshCases = async () => {}, partBytes = PART_BYTES, onBackup = null }) {
+export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase, saveFile, refreshCases = async () => {}, partBytes = PART_BYTES, onBackup = null, updateCaseSizes = null }) {
   const card = document.getElementById('cases-card');
   if (!card || typeof listCases !== 'function' || typeof getCase !== 'function' || typeof saveFile !== 'function') throw new Error('バックアップ機能を初期化できません。');
   const box = document.createElement('div');
@@ -57,9 +88,17 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     <p id="backup-plain-warning" class="hint" hidden>${PLAIN_WARNING}</p>
     <div class="btn-row"><button type="button" id="backup-create" class="btn btn-sm">${ALL_LABEL}</button><button type="button" id="backup-restore" class="btn btn-sm">バックアップから復元</button><input type="file" id="backup-input" accept=".zip,${ENCRYPTED_EXT},application/zip,application/x-zip-compressed,application/octet-stream" multiple hidden></div>
     <p id="backup-status" class="hint" role="status" aria-live="polite"></p>
+    <div id="backup-fit" class="backup-fit" role="group" aria-labelledby="backup-fit-title" hidden>
+      <p id="backup-fit-title" class="backup-fit-title"></p>
+      <ul id="backup-fit-list" class="backup-fit-list"></ul>
+      <div id="backup-fit-advice" class="backup-fit-advice"></div>
+      <p id="backup-fit-note" class="hint">「入る症例だけで作る」を選ぶと、入らない症例は含めずに作り、作ったファイルの中の一覧に、入らなかった症例と理由を残します。このときは「全症例のバックアップ」としては記録しません。入らない症例は、この端末の台帳にそのまま残ります。</p>
+      <div class="btn-row"><button type="button" id="backup-fit-go" class="btn btn-sm btn-primary"></button><button type="button" id="backup-fit-stop" class="btn btn-sm btn-ghost">作らない</button></div>
+    </div>
     <div id="backup-parts" class="btn-row" hidden></div>
     <div id="backup-confirm" hidden><p class="hint">ファイルアプリで保存できたことを確かめたら押してください。分割した場合は、保存できたファイルごとに確認してください。</p><div class="btn-row"></div></div>
     <p class="hint">「バックアップする症例」で 1 件を選ぶと、その症例だけを書き出せます（例：iPhone で撮って iPad で説明する。移した先の「バックアップから復元」で戻ります）。「最後のバックアップ」の記録は、全症例を保存したときだけ更新します。</p>
+    <p class="hint">大きすぎる写真・スキャンなどでバックアップに入らない症例は、作る前にお知らせします。そのときは、入る症例だけで作るかを選べます。台帳の行にも印が出ます（前の版で保存した症例は、一度バックアップを作ろうとしたあとから）。</p>
     <p class="hint">バックアップには台帳の全症例（写真・追加写真・スキャン・分類・分析値）を入れます。台帳が大きいときは 1.5GB ごとに part1・part2… の複数の ZIP に分けます。復元は同じ症例（症例ID＋保存日時）を飛ばすので、何度読み込んでも重複しません。分けた ZIP は 1 つずつでも、まとめて選んでも、どの順でも復元できます。${TRANSFER_HINT}</p>
     <div class="studio-fields"><label class="field"><span>保管庫へ渡す症例</span><select id="vault-case"><option value="">症例を選択</option></select></label></div>
     <div class="btn-row"><button type="button" id="vault-handoff" class="btn btn-sm">保管庫へ渡す写真（ZIP）</button></div>
@@ -87,6 +126,22 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
   };
   /** 1 個の ZIP の目安上限。data-part-bytes（検査用）が正の数ならそれを使う。 */
   const currentPartBytes = () => { const v = Number(box.dataset.partBytes); return Number.isFinite(v) && v > 0 ? v : partBytes; };
+  /**
+   * 入るかの判定の上限（既定は backup.js の BACKUP_LIMITS。作成・復元で止まる条件と同じ値）。
+   * data-backup-limits（検査用。JSON）に正の数があれば、既定より小さいときだけ使う（本番の上限より大きくはしない）。
+   */
+  const currentLimits = () => {
+    let extra = null;
+    try { extra = box.dataset.backupLimits ? JSON.parse(box.dataset.backupLimits) : null; } catch { extra = null; }
+    const out = { ...BACKUP_LIMITS };
+    if (extra && typeof extra === 'object') for (const key of Object.keys(out)) {
+      const v = extra[key];
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[key] = Math.min(out[key], v);
+    }
+    return out;
+  };
+  /** 台帳の索引の行（id → summary）。保管庫の選択肢を作るときに覚える（1 件だけ移すときの、古い索引の行の作り直し用）。 */
+  let indexed = new Map();
 
   // 保存確認には名前と収録キーだけを持つ。大きな Blob は分割の再保存ボタンだけが持つ。
   let currentBatch = null;
@@ -147,10 +202,66 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
   const clearPasswords = () => { passField.value = ''; confirmField.value = ''; };
   $('backup-encrypt').addEventListener('change', () => { $('backup-plain-warning').hidden = $('backup-encrypt').checked; });
 
+  // 入らない症例の知らせ（2026-12-08 B11）。選んでもらう間は、答えを返す関数を choose に持つ。
+  let choose = null;
+  function hideFit() {
+    $('backup-fit').hidden = true;
+    $('backup-fit-list').replaceChildren(); $('backup-fit-advice').replaceChildren();
+  }
+  const decide = (go) => { const answer = choose; choose = null; hideFit(); answer?.(go); return !!answer; };
+  $('backup-fit-go').addEventListener('click', () => decide(true));
+  $('backup-fit-stop').addEventListener('click', () => { if (decide(false)) status('backup-status', 'バックアップを作りませんでした。'); });
+  const caseName = (p) => [p.caseNo, p.label, dateText(p.savedAt)].filter(Boolean).join(' ／ ') || '（名前のない症例）';
+  /**
+   * 作る前に、入らない症例を知らせる（件数・症例名・何が大きすぎるか・どうすればよいか）。estimate は estimateBackup の戻り値。
+   * 「入る症例だけで作る」を選んだら true、「作らない」なら false。1 件だけ移すとき・入る症例が無いときは、知らせるだけで false。
+   */
+  function askFit(estimate, one) {
+    const list = estimate.problems, fit = estimate.cases, canGo = !one && fit > 0;
+    $('backup-fit-title').textContent = one ? '選んだ症例は、バックアップに入りません。'
+      : fit ? `バックアップに入らない症例が ${list.length}件あります（入る症例は ${fit}件）。`
+        : `バックアップに入る症例がありません（${list.length}件とも入りません）。`;
+    $('backup-fit-list').replaceChildren(...list.map((p) => {
+      const item = document.createElement('li'), name = document.createElement('b');
+      item.dataset.unfitId = String(p.id ?? '');
+      name.textContent = caseName(p);   // 症例名は利用者の入力なので textContent で入れる
+      item.append(name, `：${p.check.problems.map((x) => x.text).join('、')}`);
+      return item;
+    }));
+    $('backup-fit-advice').replaceChildren(...fitAdvice(list.flatMap((p) => p.check.problems)).map((line) => {
+      const p = document.createElement('p');
+      p.className = 'hint'; p.textContent = line;
+      return p;
+    }));
+    $('backup-fit-go').hidden = !canGo; $('backup-fit-note').hidden = !canGo;
+    $('backup-fit-go').textContent = `入る ${fit}件だけで作る`;
+    $('backup-fit-stop').textContent = canGo ? '作らない' : '閉じる';
+    $('backup-fit').hidden = false;
+    if (!canGo) {
+      status('backup-status', `${one ? '選んだ症例はバックアップに入らないため、書き出しませんでした。' : 'バックアップに入る症例がないため、作りませんでした。'}理由とできることを下に出しています。`);
+      return Promise.resolve(false);
+    }
+    status('backup-status', `バックアップに入らない症例が ${list.length}件あります。下で、入る ${fit}件だけで作るか、作らないかを選んでください。`);
+    return new Promise((resolve) => { choose = resolve; });
+  }
+  /**
+   * 台帳の索引のうち、大きさの記録が無い行（この版より前に保存した症例）を、読み込んだ完全レコードから作り直す（updateCaseSizes）。
+   * 作り直したとき・入らない症例があるときは台帳を描き直して、行の印を今の判定に合わせる。失敗してもバックアップは続ける。
+   */
+  async function updateIndex(summaries, records, redraw) {
+    try {
+      const loaded = new Set(records.map((r) => r?.id));
+      const stale = summaries.filter((s) => loaded.has(s?.id) && !checkIndexedCase(s).known).map((s) => s.id);
+      const updated = stale.length && typeof updateCaseSizes === 'function' ? await updateCaseSizes(stale) : 0;
+      if (updated || redraw) await refreshCases();
+    } catch (e) { console.error(e); }
+  }
+
   /** 台帳の全症例を完全レコードで読み直して ZIP にし、保存する。大きいときは part に分けて 1 つずつ保存する。 */
   const backup = guard('backup-create', 'backup-status', async () => {
     const scope = $('backup-scope'), one = scope.value;
     if (one === MISSING_SCOPE) return null;
+    hideFit();   // 前の「入らない症例」の知らせを消してから始める
     scope.disabled = true; $('backup-encrypt').disabled = true;
     // 暗号化するときは、症例を読み始める前にパスワードを確かめる
     const encrypt = $('backup-encrypt').checked, password = passField.value;
@@ -168,22 +279,32 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     status('backup-status', '症例を読み込んでいます…');
     // 1 件だけを選んでいれば、その症例だけ（ファイル名にも症例名・症例番号は入れない）
     const records = [];
-    let missing = 0;
+    let missing = 0, summaries = [];
     if (one) {
       const rec = await getCase(Number(one));
       if (!rec) { markMissingScope(); await refreshVaultCases(); return null; }
       records.push(rec);
+      if (indexed.has(rec.id)) summaries = [indexed.get(rec.id)];
     } else {
-      const summaries = await listCases();
+      summaries = await listCases();
       if (!summaries.length) { status('backup-status', 'バックアップする症例がありません。'); return null; }
       for (const s of summaries) { const rec = await getCase(s.id); if (rec) records.push(rec); else missing++; }
       if (!records.length) { status('backup-status', 'バックアップする症例が見つかりません。台帳を確認してください。'); return null; }
     }
-    // 変換を始める前に、写真の大きさから合計を見積もって知らせる
-    const limit = currentPartBytes(), estimate = estimateBackup(records, { partBytes: limit });
-    const plan = `${one ? '選んだ症例 ' : ''}${records.length}件・合計 約${sizeText(estimate.bytes)}（見積もり）${estimate.parts > 1 ? `。約${estimate.parts}個の ZIP（part1〜）に分けて保存します` : ''}`;
+    // 変換を始める前に、症例ごとにバックアップに入るかを確かめ（createBackup と同じ判定・同じ上限）、写真の大きさから合計を見積もって知らせる。
+    // 入らない症例があれば、作る前に知らせて選んでもらう（黙って抜かさない。2026-12-08 B11）
+    const limit = currentPartBytes(), limits = currentLimits(), estimate = estimateBackup(records, { partBytes: limit, limits });
+    const unfit = estimate.problems.length;
+    await updateIndex(summaries, records, unfit > 0);
+    if (unfit && !await askFit(estimate, !!one)) { records.length = 0; return null; }
+    const splitPlan = estimate.parts > 1 ? `。約${estimate.parts}個の ZIP（part1〜）に分けて保存します` : '';
+    const plan = unfit ? `入る ${estimate.cases}件・合計 約${sizeText(estimate.bytes)}（見積もり。入らない ${unfit}件は含めません）${splitPlan}`
+      : `${one ? '選んだ症例 ' : ''}${records.length}件・合計 約${sizeText(estimate.bytes)}（見積もり）${splitPlan}`;
     status('backup-status', `${plan}。ZIP を作成しています…`);
-    const made = await createBackup({ records, partBytes: limit, onProgress: (p) => { if (p.phase === 'case') status('backup-status', `${plan}。ZIP を作成中 ${p.done}/${p.total} 件…`); } });
+    const made = await createBackup({ records, partBytes: limit, limits, onProgress: p => {
+      if (p.phase === 'case') status('backup-status', `${plan}。ZIP を作成中 ${p.done}/${p.total} 件…`);
+      if (p.phase === 'zip') status('backup-status', `${plan}。ZIP を作成中（${p.part}/${p.parts} 個目をまとめています…）`);
+    } });
     records.length = 0;
     const name = stamp(), n = made.parts.length, base = one ? 'ozaki-face-studio-case' : 'ozaki-face-studio-backup';
     const zipName = (i) => (n === 1 ? `${base}-${name}.zip` : `${base}-${name}-part${i + 1}.zip`);
@@ -308,8 +429,9 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
    * 読むのは台帳の索引（listCases。写真は読まない）だけ。実行中に呼ばれたら、終わったあとにもう一度だけ読み直す。
    * 選択肢が前回と同じなら DOM を変えない（iPhone で選択中のピッカーを閉じさせない）。
    */
-  let refreshing = null, again = false, signature = null;
+  let refreshing = null, nextCases, signature = null;
   function renderVaultCases(cases) {
+    indexed = new Map(cases.map((c) => [c.id, c]));
     const options = cases.map((c) => {
       const date = Number.isFinite(c.savedAt) ? new Date(c.savedAt).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' }) : '';
       return [String(c.id), [c.clinical?.caseNo, c.label, date].filter(Boolean).join(' ／ ')];
@@ -350,17 +472,20 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     syncScopeLabel();
   });
   $('backup-scope').addEventListener('focus', () => refreshVaultCases());
-  function refreshVaultCases() {
-    if (refreshing) { again = true; return refreshing; }
+  function refreshVaultCases(cases = null) {
+    nextCases = cases;
+    if (refreshing) return refreshing;
     const run = (async () => {
       await null;   // refreshing へ代入し終えてから読む（listCases が同期で失敗しても refreshing を確実に戻すため）
       try {
-        do {
-          again = false;
-          let cases = null;
-          try { cases = await listCases(); } catch { cases = null; }
-          if (Array.isArray(cases)) renderVaultCases(cases);
-        } while (again);
+        while (nextCases !== undefined) {
+          let current = nextCases;
+          nextCases = undefined;
+          if (current === null) {
+            try { current = await listCases(); } catch { current = null; }
+          }
+          if (nextCases === undefined && Array.isArray(current)) renderVaultCases(current);
+        }
       } finally { if (refreshing === run) refreshing = null; }   // 最後の描画と同じ処理の中で戻す（呼び出しを取りこぼさない）
     })();
     refreshing = run;
@@ -383,6 +508,20 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     });
     return btn;
   }
+  /**
+   * 台帳の行に付ける印（バックアップに入らない症例だけ。2026-12-08 B11）。索引の行（summary）だけを見る（写真は読まない）。
+   * 入る・分からない（大きさの記録が無い古い行）ときは null。上限は作る前の確認と同じ（currentLimits）。
+   */
+  function caseNote(summary) {
+    const check = checkIndexedCase(summary, { limits: currentLimits() });
+    if (check.ok !== false) return null;
+    const [first, ...rest] = check.problems;
+    const note = document.createElement('span');
+    note.className = 'case-unfit'; note.dataset.backupUnfit = '';
+    note.textContent = `バックアップに入りません：${first.text}${rest.length ? ` ほか ${rest.length}つ` : ''}`;
+    note.title = check.reason;
+    return note;
+  }
   const recovery = document.createElement('dialog');
   recovery.className = 'sheet';
   recovery.id = 'startup-backup-dialog';
@@ -395,5 +534,5 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     refreshCases();
     refreshVaultCases();
   }
-  return { vaultHandoffButton, refresh: refreshVaultCases, backup, restore, handoff, openRecovery };
+  return { vaultHandoffButton, caseNote, refresh: refreshVaultCases, backup, restore, handoff, openRecovery };
 }

@@ -18,9 +18,10 @@ export function crc32(bytes, seed = 0) {
 }
 
 const SIG_LOCAL = 0x04034b50, SIG_CENTRAL = 0x02014b50, SIG_EOCD = 0x06054b50;
-const MAX_TOTAL = 2 * 1024 * 1024 * 1024 - 1;   // 合計 2GB 未満（ZIP64 を使わない範囲）
+// 合計と 1 項目の上限は、バックアップの「入るか」の判定（backup.js の BACKUP_LIMITS）も同じ値を使う（2026-12-08 点検 B11）。
+export const MAX_TOTAL = 2 * 1024 * 1024 * 1024 - 1;   // 合計 2GB 未満（ZIP64 を使わない範囲）
 const MAX_DIRECTORY_BYTES = 16 * 1024 * 1024;
-const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
+export const MAX_ENTRY_BYTES = 256 * 1024 * 1024;   // 読み込みの 1 項目の既定の上限（openZip の read()）
 // EOCD の件数 0xFFFF は ZIP64 の印（APPNOTE 4.4.21・4.4.22）。readZip もそれを ZIP64 として拒否するため、書き出しは 65534 件まで。
 const MAX_ENTRIES = 0xffff - 1;
 const MAX_NAME = 512;
