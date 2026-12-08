@@ -6,7 +6,7 @@
 <title>OZAKI Face Studio | 尾崎矯正歯科クリニック</title>
 <meta name="theme-color" content="#173e40">
 <meta name="ozaki-app" content="facial-simulator">
-<meta name="ozaki-release" content="2026-12-08.1">
+<meta name="ozaki-release" content="2026-12-08.2">
 <!-- GitHub Pages（リンクを知っていれば開ける公開の場所）に置くため、検索に出さない。患者データは配信物に含まれない -->
 <meta name="robots" content="noindex, nofollow">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -293,12 +293,12 @@
     </label>
   </div>
   <label class="field">
-    <span>メモ（案の名前など）</span>
+    <span>症例名（治療案の名前など・任意）</span>
     <input type="text" id="case-label" maxlength="60" placeholder="例: 両顎案A" autocomplete="off">
   </label>
   <p class="hint">写真と調整内容を<strong>この端末のブラウザ内にだけ</strong>保存します（外部には送信されません）。症例番号・院内番号は院内の他のアプリ（クリニックコア等）と同じ患者として結び付けるための番号です。氏名は入れないでください。</p>
   <div class="btn-row dialog-actions">
-    <span id="save-status" class="hint"></span>
+    <span id="save-status" class="hint" role="status"></span>
     <button id="btn-save-case" class="btn btn-primary" type="button">保存する</button>
   </div>
 </dialog>

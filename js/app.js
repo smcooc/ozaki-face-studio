@@ -23,7 +23,7 @@ import {
 import { triangulate, filterSliverTriangles, withBorderPoints, drawWarped } from './warp.js';
 import { Viewer3D, GHOST_LIPS } from './viewer3d.js';
 import { buildMouth } from './mouth.js';
-import { saveCase, listCases, getCase, deleteCase, refreshCaseSizes } from './cases.js';
+import { saveCase, listCases, getCase, deleteCase, refreshCaseSizes, formatCaseDate } from './cases.js';
 import { applyLipClosure } from './lip-closure.js';
 import { createAnalysisUI, DEFAULT_ANALYSIS_OPTIONS } from './analysis-ui.js';
 import { validateFaceSnapshot, buildExportModel, createPly, createGlb, canvasBlob, createCaseBlob, parseCaseFile, PATIENT_IMAGE_NOTICE } from './exports.js';
@@ -128,7 +128,7 @@ async function main() {
   buildDockTabs();
   renderDock();
 
-  viewer = new Viewer3D($('viewer3d'));
+  viewer = new Viewer3D($('viewer3d'), { interactiveResolution: true });
   // 2本指の平行移動・ピンチは、顔の上のつまみに触れた指も含めて数える（2026-10-27 院長の要望）。
   // 2本目の指が触れたら、1本目で始まったつまみのドラッグは取り消して元の値に戻す
   viewer.setGestureRoot($('stage'), (t) => !!t.closest('#viewer3d, .handle'));
@@ -148,6 +148,7 @@ async function main() {
     renderPhoto: renderWarped,
   });
   explanationUI = createExplanationUI({ getState: () => state, getViewer: () => viewer, saveFile, renderPhoto: renderWarped });
+  keepSheetInView($('explanation-dialog'));
   guideUI = createGuideUI({ getState: () => state, saveFile, actions: {
     photo: () => { closeWorkspace(); $('file-input').click(); },
     capture: () => captureUI.open(),
@@ -825,12 +826,10 @@ function openWorkspace() {
   $('home').hidden = true;
   $('workspace').hidden = false;
   document.documentElement.classList.add('ws-open');
-  const request = photoLoadGeneration;
-  requestAnimationFrame(() => {
-    if (!isPhotoLoadCurrent(request) || $('workspace').hidden) return;
-    fitDock();   // 画面が見えてから高さを測り、つまみの並べ方を決める
-    viewer.resize(); refreshStage();
-  });
+  // 初回の描画が古い表示域で走らないよう、パネルと顔の枠を先に決める。
+  fitDock();
+  viewer.resize();
+  refreshStage();
 }
 
 function closeWorkspace() {
@@ -1173,6 +1172,7 @@ function setParam(id, value, { silent = false } = {}) {
   if (state.params[id] === v) return;
   state.params[id] = v;
   if (silent) return;
+  viewer.noteInteraction();
   knobs[id]?.sync();
   markCustom();
   updateTabDots();
@@ -2266,9 +2266,35 @@ function flashNote(text) {
 // ---------------------------------------------------------------------------
 function bindCases() {
   $('btn-save-case').addEventListener('click', doSaveCase);
+  keepSheetInView($('save-dialog'));
   $('cases-retry').addEventListener('click', refreshCaseList);
   $('save-dialog').addEventListener('cancel', e => { if (savingCase) e.preventDefault(); });
   refreshCaseList();
+}
+
+/** キーボードで見える範囲が狭くなったら、入力中の欄をダイアログごとその範囲に収める。 */
+function keepSheetInView(dialog) {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  function reposition() {
+    if (!dialog.open) return;
+    const keyboard = viewport.scale === 1 && viewport.height < window.innerHeight - 1;
+    dialog.style.setProperty('--sheet-visible-top', keyboard ? `${viewport.offsetTop}px` : '');
+    dialog.style.setProperty('--sheet-visible-height', keyboard ? `${viewport.height}px` : '');
+    const field = document.activeElement;
+    if (keyboard && dialog.contains(field) && field.matches('input, textarea')) {
+      const bounds = dialog.getBoundingClientRect();
+      const box = field.getBoundingClientRect();
+      if (box.top < bounds.top || box.bottom > bounds.bottom) field.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  viewport.addEventListener('resize', reposition);
+  viewport.addEventListener('scroll', reposition);
+  dialog.addEventListener('focusin', reposition);
+  dialog.addEventListener('close', () => {
+    dialog.style.removeProperty('--sheet-visible-top');
+    dialog.style.removeProperty('--sheet-visible-height');
+  });
 }
 
 function openSaveDialog() {
@@ -2282,6 +2308,16 @@ function openSaveDialog() {
 }
 
 const toBlob = (canvas, type = 'image/jpeg', q = 0.9) => new Promise((r) => canvas.toBlob(r, type, q));
+// 読み込んだ写真のキャンバスは調整しても上書きしない。同じ写真を別案として保存するときに、同一の画像を使う。
+// キャンバスが不要になれば変換結果も解放できるようにし、失敗した変換は次の保存時にやり直す。
+const savedPhotoBlobs = new WeakMap();
+async function encodeSavedPhoto(canvas, type) {
+  const cached = savedPhotoBlobs.get(canvas);
+  if (cached) return cached;
+  const blob = await toBlob(canvas, type);
+  if (blob?.size) savedPhotoBlobs.set(canvas, blob);
+  return blob;
+}
 
 async function doSaveCase() {
   if (savingCase || pendingPhotoLoad !== null || !state.face) return;
@@ -2329,8 +2365,8 @@ async function doSaveCase() {
     };
     state.caseLabel = label;
     state.clinical = clinical;
-    const photo = await toBlob(photoCanvas, 'image/png');
-    const side = src ? await toBlob(src) : null;
+    const photo = await encodeSavedPhoto(photoCanvas, 'image/png');
+    const side = src ? await encodeSavedPhoto(src, 'image/jpeg') : null;
     if (!photo?.size || (src && !side?.size)) throw new Error('写真を保存用に変換できませんでした。');
     await saveCase({ ...snapshot, photo, profile: src ? { ...profile, photo: side } : null });
     if (state.face === face) {
@@ -2367,11 +2403,11 @@ async function refreshCaseList() {
   storageGuard?.refresh(cases).catch((e) => console.error(e));   // 絞り込む前の全症例で、最後のバックアップのあとの保存を数える
   if (clinicalUI) cases = clinicalUI.filterCases(cases);
   if ($('case-count')) $('case-count').textContent = `${cases.length}件を表示（保存済み ${total}件）`;
-  list.innerHTML = '';
+  const rows = document.createDocumentFragment();
   for (const c of cases) {
     const row = document.createElement('div');
     row.className = 'case-row';
-    const date = new Date(c.savedAt).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' });
+    const date = formatCaseDate(c.savedAt);
     const preset = PRESETS.find((p) => p.id === c.preset)?.label ?? 'カスタム調整';
     row.innerHTML = `<img alt="" src="${c.thumb}">
       <div class="case-meta"><b></b><span>${date}・${preset}</span></div>
@@ -2394,8 +2430,9 @@ async function refreshCaseList() {
       await deleteCase(c.id);
       refreshCaseList();
     });
-    list.appendChild(row);
+    rows.appendChild(row);
   }
+  list.replaceChildren(rows);
   backupUI?.refresh?.(allCases);   // 台帳と保管庫の選択肢で、読み込んだ索引を使う
 }
 

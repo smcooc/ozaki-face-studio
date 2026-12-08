@@ -74,5 +74,13 @@ export function refreshCaseSizes(ids) {
   });
 }
 export function listCases() {return transaction('readonly',(_store,index,done)=>{const req=index.getAll();req.onsuccess=()=>done(req.result.sort((a,b)=>b.savedAt-a.savedAt));});}
+
+let caseDateFormatter;
+export function formatCaseDate(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return date.toString();
+  caseDateFormatter ??= new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'short' });
+  return caseDateFormatter.format(date);
+}
 export function getCase(id) {return transaction('readonly',(store,_index,done)=>{const req=store.get(id);req.onsuccess=()=>done(req.result);});}
 export function deleteCase(id) {return transaction('readwrite',(store,index)=>{store.delete(id);index.delete(id);});}

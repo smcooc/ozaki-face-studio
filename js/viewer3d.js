@@ -40,10 +40,13 @@ const VIEWS = {
 const VIEW_PITCH = { top: Math.PI / 2, bottom: -Math.PI / 2 };
 
 export class Viewer3D {
-  constructor(container) {
+  constructor(container, { interactiveResolution = false } = {}) {
     this.container = container;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    this.interactiveResolution = interactiveResolution;
+    this.interactionUntil = 0;
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
     // 写真／WASM起動直後や画面復帰の遅延GPU描画でも、透明な初期フレームを残さない。
@@ -99,9 +102,12 @@ export class Viewer3D {
     this._animate();
   }
 
-  resize() {
+  resize({ force = false } = {}) {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
+    if (!force && w === this.width && h === this.height) return;
+    this.width = w;
+    this.height = h;
     if (w === 0 || h === 0) return;
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
@@ -109,6 +115,11 @@ export class Viewer3D {
     this._fit(true);
     this._needsRender = true;
     this._renderUntil = performance.now() + 600;
+  }
+
+  /** 指を動かしている間だけ画面の描画を軽くする。座標や書き出し用の画像には影響しない。 */
+  noteInteraction() {
+    if (this.interactiveResolution) this.interactionUntil = performance.now() + 240;
   }
 
   /**
@@ -830,7 +841,7 @@ export class Viewer3D {
     this.curTarget.copy(save.target); this.curDist = save.dist;
     this.showGhost = save.ghost;
     this._updateGhost();   // 線の表示状態を次の描画を待たずに元へ戻す
-    this.resize();
+    this.resize({ force: true });
     this._needsRender = true;
     return out;
   }
@@ -915,6 +926,7 @@ export class Viewer3D {
       if (pointers.size === 1) {
         if (pairUsed) return;   // 2本指の操作の終わり際に残った指で回転させない
         if (!prev.own) return;  // つまみの上で始めた 1 本指はつまみの操作（回転させない）
+        this.noteInteraction();
         if ((e.buttons & 6) || e.shiftKey) {
           // 右/中ボタンまたは Shift＋ドラッグ: パン
           this._panByPixels(e.clientX - prev.x, e.clientY - prev.y);
@@ -927,6 +939,7 @@ export class Viewer3D {
         this.onUserRotate?.();
         this._needsRender = true;
       } else if (pointers.size === 2) {
+        this.noteInteraction();
         this._pairDirty = true;   // 両方の指の位置がそろった描画フレームで 1 回だけ反映
         this._needsRender = true;
       }
@@ -945,6 +958,7 @@ export class Viewer3D {
     on('wheel', (e) => {
       if (this.container.hidden || !accepted(e)) return;
       e.preventDefault();
+      this.noteInteraction();
       const kind = Viewer3D.wheelKind(e, wheelKind, e.timeStamp - wheelAt);
       wheelKind = kind; wheelAt = e.timeStamp;
       if (kind === 'pinch') {
@@ -1018,14 +1032,18 @@ export class Viewer3D {
   _animate() {
     requestAnimationFrame(() => this._animate());
     if (this._pairDirty) this._applyPair?.();
-    if (!this.mesh) return;
+    if (!this.mesh || !this.width || !this.height) return;
     const ry = this.root.rotation.y, rx = this.root.rotation.x;
     const nry = ry + (this.targetRotY - ry) * 0.22;
     const nrx = rx + (this.targetRotX - rx) * 0.22;
     const changing = Math.abs(nry - ry) > 1e-5 || Math.abs(nrx - rx) > 1e-5 ||
       this.curTarget.distanceTo(this.goalTarget || this.curTarget) > 0.05 ||
       Math.abs(this.curDist - (this.goalDist || this.curDist)) > 0.05;
-    if (!changing && !this._needsRender && performance.now() > (this._renderUntil || 0)) return;
+    const now = performance.now();
+    const pixelRatio = now < this.interactionUntil ? Math.min(this.pixelRatio, 1) : this.pixelRatio;
+    const resolutionChanged = pixelRatio !== this.renderer.getPixelRatio();
+    if (!changing && !this._needsRender && !resolutionChanged && now > (this._renderUntil || 0)) return;
+    if (resolutionChanged) this.renderer.setPixelRatio(pixelRatio);
     this.root.rotation.set(nrx, nry, 0);
     if (this.goalTarget) this.curTarget.lerp(this.goalTarget, 0.22);
     if (this.goalDist) this.curDist += (this.goalDist - this.curDist) * 0.22;

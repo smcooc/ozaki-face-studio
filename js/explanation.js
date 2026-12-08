@@ -85,7 +85,7 @@ export function createExplanationUI({ getState, getViewer, saveFile, renderPhoto
   dialog.setAttribute('aria-labelledby', 'explanation-title');
   dialog.innerHTML = `<div class="sheet-header"><h2 id="explanation-title">患者さんへのご説明</h2><button id="explanation-close" class="btn btn-ghost" type="button" aria-label="説明を閉じる">閉じる</button></div>
     <p id="explanation-label" class="hint"></p>
-    <div class="explanation-controls"><label class="field"><span>見せる向き</span><select id="explanation-view"><option value="front">正面写真</option><option value="profile-r">右側貌（推定3D）</option></select></label></div>
+    <div class="explanation-controls"><label class="field"><span>見せる向き</span><select id="explanation-view"><option value="front">正面写真</option><option value="profile-r">右の横顔（正面写真から推定）</option></select></label></div>
     <div class="explanation-columns"><figure class="explanation-figure"><figcaption>術前</figcaption><img id="explanation-before" alt="術前の顔貌"></figure><figure class="explanation-figure"><figcaption>シミュレーション後</figcaption><img id="explanation-after" alt="シミュレーション後の顔貌"></figure></div>
     <p id="explanation-image-note" class="hint"></p>
     <section class="explanation-changes" aria-labelledby="explanation-change-title"><h3 id="explanation-change-title">表示上の変化（参考値）</h3><ul id="explanation-values"></ul></section>
@@ -93,7 +93,7 @@ export function createExplanationUI({ getState, getViewer, saveFile, renderPhoto
     <p class="hint">メモは症例やクラウドへ自動保存しません。画像として保存すると、写真と一緒に画像内へ記載します。</p>
     <label class="backup-check"><input type="checkbox" id="explanation-include-label"> 院内で入力した患者ID・メモを画像に載せる</label>
     <p id="explanation-closure" class="explanation-footer"></p><p class="explanation-footer" id="explanation-disclaimer"></p>
-    <div class="btn-row"><button id="explanation-save" class="btn btn-primary" type="button">画像を保存（PNG）</button></div><p id="explanation-status" class="hint" role="status"></p>`;
+    <div class="btn-row"><button id="explanation-save" class="btn btn-primary" type="button">説明画像を保存</button></div><p id="explanation-status" class="hint" role="status"></p>`;
   document.body.appendChild(dialog);
   const el = (id) => dialog.querySelector(`#explanation-${id}`);
   let captured = null, generation = 0;

@@ -31,6 +31,7 @@
 import { PART_BYTES, BACKUP_LIMITS, createBackup, estimateBackup, restoreBackup, saveRestoredCase, checkIndexedCase } from './backup.js';
 import { encryptBackup, decryptBackup, needsDecryption, passwordProblem, ENCRYPTED_EXT, MIN_PASSWORD } from './backup-crypto.js';
 import { createVaultHandoff, vaultHandoffFileName } from './vault-handoff.js';
+import { formatCaseDate } from './cases.js';
 
 function stamp() {
   const d = new Date(), z = (n) => String(n).padStart(2, '0');
@@ -68,7 +69,7 @@ function fitAdvice(problems) {
   if (problems.some((p) => !CANNOT_OPEN(p))) lines.push(FIT_RESAVE);
   return lines;
 }
-const dateText = (ms) => Number.isFinite(ms) ? new Date(ms).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' }) : '';
+const dateText = (ms) => Number.isFinite(ms) ? formatCaseDate(ms) : '';
 
 export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase, saveFile, refreshCases = async () => {}, partBytes = PART_BYTES, onBackup = null, updateCaseSizes = null }) {
   const card = document.getElementById('cases-card');
@@ -89,7 +90,7 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     <div class="btn-row"><button type="button" id="backup-create" class="btn btn-sm">${ALL_LABEL}</button><button type="button" id="backup-restore" class="btn btn-sm">バックアップから復元</button><input type="file" id="backup-input" accept=".zip,${ENCRYPTED_EXT},application/zip,application/x-zip-compressed,application/octet-stream" multiple hidden></div>
     <p id="backup-status" class="hint" role="status" aria-live="polite"></p>
     <div id="backup-fit" class="backup-fit" role="group" aria-labelledby="backup-fit-title" hidden>
-      <p id="backup-fit-title" class="backup-fit-title"></p>
+      <p id="backup-fit-title" class="backup-fit-title" tabindex="-1"></p>
       <ul id="backup-fit-list" class="backup-fit-list"></ul>
       <div id="backup-fit-advice" class="backup-fit-advice"></div>
       <p id="backup-fit-note" class="hint">「入る症例だけで作る」を選ぶと、入らない症例は含めずに作り、作ったファイルの中の一覧に、入らなかった症例と理由を残します。このときは「全症例のバックアップ」としては記録しません。入らない症例は、この端末の台帳にそのまま残ります。</p>
@@ -237,6 +238,9 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     $('backup-fit-go').textContent = `入る ${fit}件だけで作る`;
     $('backup-fit-stop').textContent = canGo ? '作らない' : '閉じる';
     $('backup-fit').hidden = false;
+    const heading = $('backup-fit-title');
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: 'start' });
     if (!canGo) {
       status('backup-status', `${one ? '選んだ症例はバックアップに入らないため、書き出しませんでした。' : 'バックアップに入る症例がないため、作りませんでした。'}理由とできることを下に出しています。`);
       return Promise.resolve(false);
@@ -433,7 +437,7 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
   function renderVaultCases(cases) {
     indexed = new Map(cases.map((c) => [c.id, c]));
     const options = cases.map((c) => {
-      const date = Number.isFinite(c.savedAt) ? new Date(c.savedAt).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' }) : '';
+      const date = dateText(c.savedAt);
       return [String(c.id), [c.clinical?.caseNo, c.label, date].filter(Boolean).join(' ／ ')];
     });
     const next = JSON.stringify(options);
