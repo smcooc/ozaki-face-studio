@@ -146,6 +146,7 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
 
   // 保存確認には名前と収録キーだけを持つ。大きな Blob は分割の再保存ボタンだけが持つ。
   let currentBatch = null;
+  let recoveryGeneration = 0;
   function showConfirmations() {
     const box = $('backup-confirm'), row = box.querySelector('.btn-row'), batch = currentBatch;
     row.replaceChildren();
@@ -265,6 +266,7 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
   const backup = guard('backup-create', 'backup-status', async () => {
     const scope = $('backup-scope'), one = scope.value;
     if (one === MISSING_SCOPE) return null;
+    const recoveryRequest = recovery.open ? recoveryGeneration : null;
     hideFit();   // 前の「入らない症例」の知らせを消してから始める
     scope.disabled = true; $('backup-encrypt').disabled = true;
     // 暗号化するときは、症例を読み始める前にパスワードを確かめる
@@ -300,6 +302,10 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
     const limit = currentPartBytes(), limits = currentLimits(), estimate = estimateBackup(records, { partBytes: limit, limits });
     const unfit = estimate.problems.length;
     await updateIndex(summaries, records, unfit > 0);
+    if (recoveryRequest !== null && (!recovery.open || recoveryRequest !== recoveryGeneration)) {
+      status('backup-status', 'バックアップを作りませんでした。');
+      return null;
+    }
     if (unfit && !await askFit(estimate, !!one)) { records.length = 0; return null; }
     const splitPlan = estimate.parts > 1 ? `。約${estimate.parts}個の ZIP（part1〜）に分けて保存します` : '';
     const plan = unfit ? `入る ${estimate.cases}件・合計 約${sizeText(estimate.bytes)}（見積もり。入らない ${unfit}件は含めません）${splitPlan}`
@@ -531,7 +537,11 @@ export function createBackupUI({ listCases, getCase, saveCase = saveRestoredCase
   recovery.id = 'startup-backup-dialog';
   recovery.innerHTML = '<div class="sheet-head"><h2>保存症例をバックアップ</h2><form method="dialog"><button class="icon-btn" aria-label="閉じる">×</button></form></div>';
   document.body.append(recovery);
-  recovery.addEventListener('close', () => card.append(box));
+  recovery.addEventListener('close', () => {
+    recoveryGeneration++;
+    if (decide(false)) status('backup-status', 'バックアップを作りませんでした。');
+    if (!recovery.open) card.append(box);
+  });
   function openRecovery() {
     recovery.append(box);
     recovery.showModal();

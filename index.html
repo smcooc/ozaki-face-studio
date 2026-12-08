@@ -6,7 +6,7 @@
 <title>OZAKI Face Studio | 尾崎矯正歯科クリニック</title>
 <meta name="theme-color" content="#173e40">
 <meta name="ozaki-app" content="facial-simulator">
-<meta name="ozaki-release" content="2026-12-08.2">
+<meta name="ozaki-release" content="2026-12-08.3">
 <!-- GitHub Pages（リンクを知っていれば開ける公開の場所）に置くため、検索に出さない。患者データは配信物に含まれない -->
 <meta name="robots" content="noindex, nofollow">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -17,6 +17,10 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="css/style.css">
+<!-- 起動に使う部品と顔モデルを、アプリの読み込みと並行して同じ配信元から取得する。 -->
+<link rel="modulepreload" href="vendor/three.module.min.js">
+<link rel="modulepreload" href="vendor/mediapipe/vision_bundle.mjs">
+<link rel="preload" href="vendor/models/face_landmarker.task" as="fetch" crossorigin>
 </head>
 <body>
 

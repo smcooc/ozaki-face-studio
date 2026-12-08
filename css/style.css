@@ -696,12 +696,20 @@ dialog::backdrop { background: rgba(10, 20, 28, 0.6); }
 
 /* キーボードの上に残る表示域の中央に置く。中身が長いときはダイアログ内でスクロールできる。 */
 :is(#save-dialog, #explanation-dialog)[open] {
+  --sheet-window-height: 100vh;
+  --sheet-max-height: 88vh;
   position: fixed;
-  inset: calc(var(--sheet-visible-top, 0px) + var(--sheet-visible-height, 100dvh) / 2) 0 auto;
+  inset: calc(var(--sheet-visible-top, 0px) + var(--sheet-visible-height, var(--sheet-window-height)) / 2) 0 auto;
   margin: 0 auto;
   transform: translateY(-50%);
-  max-height: min(88dvh, calc(var(--sheet-visible-height, 100dvh) - 24px));
+  max-height: min(var(--sheet-max-height), calc(var(--sheet-visible-height, var(--sheet-window-height)) - 24px));
   overscroll-behavior: contain;
+}
+@supports (height: 100dvh) {
+  :is(#save-dialog, #explanation-dialog)[open] {
+    --sheet-window-height: 100dvh;
+    --sheet-max-height: 88dvh;
+  }
 }
 #case-label, #case-no, #chart-no, #explanation-memo { scroll-margin-block: 12px; }
 #backup-fit-title { scroll-margin-top: 12px; }

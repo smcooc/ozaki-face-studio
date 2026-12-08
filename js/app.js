@@ -582,6 +582,8 @@ async function handleNewPhoto(source, restore = null, originalFile = null, reque
     } finally { source.close?.(); }
     if (!isPhotoLoadCurrent(request)) return false;
     setStatus('busy', '顔を検出して3Dモデルを作っています…');
+    // 「顔を検出して…」の案内を画面に描いてから重い検出に入る。1 コマ（約 16ms）より長く待つ。
+    // 0 にすると、案内が描かれる前に検出が始まることがある（2026-12-08 §36 で 0 にしたのを Claude が戻した）。
     await new Promise((r) => setTimeout(r, 30));
     if (!isPhotoLoadCurrent(request)) return false;
 
@@ -644,7 +646,7 @@ async function handleNewPhoto(source, restore = null, originalFile = null, reque
         preset: restore ? restore.preset || 'custom' : 'none',
         ratios,
       });
-      setupFaceModel({ refined: hasSavedFace, syncScan: false });
+      setupFaceModel({ refined: hasSavedFace, syncScan: false, immediate: true });
       if (profile.src) renderProfileCanvas();
     } catch (err) {
       Object.assign(state, previous);
@@ -658,7 +660,6 @@ async function handleNewPhoto(source, restore = null, originalFile = null, reque
     analysisUI?.clearPrint();
     clearTimeout(state.hist.timer);
     showPreview(canvas);
-    renderReadout();
     explanationUI?.reset();
     captureUI.reset(capture);
     captureUI.syncSideColors?.();
@@ -693,7 +694,7 @@ function syncAllControls() {
 }
 
 /** 顔メッシュ・解剖学的構造・2D ワープを準備 */
-function setupFaceModel({ refined = false, syncScan = true } = {}) {
+function setupFaceModel({ refined = false, syncScan = true, immediate = false } = {}) {
   const face = state.face;
   let topo = getMeshTopology(face.points);
   if (!topo) {
@@ -710,7 +711,7 @@ function setupFaceModel({ refined = false, syncScan = true } = {}) {
   state.warp.warped.height = face.height;
   state.mouth = null;
   try { state.mouth = buildMouth(face.points, topo.mouthRing, face.points.length, face.pxPerMm); } catch (err) { console.warn('口腔メッシュ作成失敗', err); }
-  rebuildModel({ syncScan });
+  rebuildModel({ syncScan, immediate });
 }
 
 /**
@@ -775,7 +776,7 @@ function setLipClosure(enabled) {
 }
 
 /** 解剖学的構造と3Dモデルを作り直す（奥行き補正を変えたとき） */
-function rebuildModel({ syncScan = true } = {}) {
+function rebuildModel({ syncScan = true, immediate = false } = {}) {
   const face = state.face;
   state.anatomy = buildAnatomy({
     points: face.points, adjacency: state.adjacency, lips: state.topo.lips, pxPerMm: face.pxPerMm,
@@ -788,7 +789,7 @@ function rebuildModel({ syncScan = true } = {}) {
   });
   viewer.setFocus(state.focus);
   applyProfileTransform();
-  recompute();
+  recompute({ immediate });
   // 位置合わせ済みの実測スキャンがあれば主画面に重ねる（setFace の clear() で消えるので作り直す）
   if (syncScan) {
     captureUI?.syncSideColors?.();
@@ -1296,23 +1297,30 @@ function createToggle(d) {
 // ---------------------------------------------------------------------------
 // 再計算と描画
 // ---------------------------------------------------------------------------
-let recomputeQueued = false;
-function recompute() {
-  if (!state.anatomy || recomputeQueued) return;
-  recomputeQueued = true;
-  requestAnimationFrame(() => {
-    recomputeQueued = false;
-    state.rawField = computeField(state.anatomy, state.params, state.ratios);
-    state.field = applyLipClosure(state.anatomy, state.rawField, { enabled: state.lipClosure });
-    state.metrics = measure(state.anatomy, state.field.dF);
-    viewer.setDisplacement(state.field.d3, state.morphT);
-    knobs['mand.auto']?.sync();
-    renderReadout();
-    scheduleQuickAnalysis();
-    if (state.mode === '2d') renderStage2D();
-    updateHandles();
-    analysisUI?.refresh();
-  });
+let recomputeFrame = null;
+function recompute({ immediate = false } = {}) {
+  if (!state.anatomy) return;
+  if (immediate) {
+    // 写真を開くときは、保存した変化と読み取り表示を最初の描画に間に合わせる。
+    if (recomputeFrame !== null) cancelAnimationFrame(recomputeFrame);
+    updateSimulation();
+  } else if (recomputeFrame === null) {
+    recomputeFrame = requestAnimationFrame(updateSimulation);
+  }
+}
+
+function updateSimulation() {
+  recomputeFrame = null;
+  state.rawField = computeField(state.anatomy, state.params, state.ratios);
+  state.field = applyLipClosure(state.anatomy, state.rawField, { enabled: state.lipClosure });
+  state.metrics = measure(state.anatomy, state.field.dF);
+  viewer.setDisplacement(state.field.d3, state.morphT);
+  knobs['mand.auto']?.sync();
+  renderReadout();
+  scheduleQuickAnalysis();
+  if (state.mode === '2d') renderStage2D();
+  updateHandles();
+  analysisUI?.refresh();
 }
 
 /**
